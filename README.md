@@ -2,86 +2,115 @@
 
 **English** | [ภาษาไทย](README.th.md)
 
-Plays YouTube Music through the car radio in GTA VI on PC. Version 0.6.1 beta. The mod starts in English and can be switched to Thai.
+YouTube Music on the car radio of GTA VI, picked and played inside the game. Version 0.7.0 beta.
 
-> **Credit:** inspired by [AuxVI](https://github.com/MenfaMAN/auxvi) by [MenfaMAN](https://github.com/MenfaMAN), the mod that puts Spotify in GTA VI's radio. Thank you!
+> **Built on [AuxVI](https://github.com/MenfaMAN/auxvi) 0.10.5 by [MenfaMAN](https://github.com/MenfaMAN)** (AGPL-3.0). The station on the radio, the panel drawn by the game and the sound in the car come from AuxVI. Thank you! PhoneRadio is a changed version of it, not made or endorsed by AuxVI: please report its problems here, not there.
 
 ## What it does
 
-- Adds one new station at the end of the radio wheel. All of the game's own stations stay.
-- Search for songs, playlists, albums and artists inside the game.
-- Shows the song, cover and lyrics on screen (some songs have no lyrics).
-- Music gets quieter as you walk away from the car.
-- Optional playlists for police chases and for night.
-- Optional remote control from your phone, off by default.
+- One new station on the radio wheel. The game's own stations stay.
+- The music plays from the car and gets quieter as you walk away.
+- Home, search, playlists, albums and podcasts in a panel drawn by the game, for mouse, keyboard and controller.
+- Your own playlists when you sign in to YouTube. Signing in is optional.
+- Open the radio: this song, the one before, the next one and the playlist.
+- A card over the map while you drive, and the song's words at the foot of the screen (some songs have none).
+- English and Thai. Painted for your screen's size, from 720p to 4K.
+- Your phone as a remote control, off by default.
+
+## What it looks like
+
+**The card over the map while driving, in the game**
+
+![The card over the map while driving, in the game](docs/images/driving.webp)
+
+**Home**
+
+![Home](docs/images/home.png)
+
+**A playlist**
+
+![A playlist](docs/images/playlist.png)
+
+**Search, here in Thai**
+
+![Search, here in Thai](docs/images/search.png)
+
+**The radio menu: this song, the one before and the next (drawn with example songs, so without covers)**
+
+![The radio menu: this song, the one before and the next (drawn with example songs, so without covers)](docs/images/radio-menu.png)
+
+The panel pictures are from its test window, in Thai.
 
 ## What you need
 
-- GTA VI PC, build 1.0.2.1, single player
+- GTA VI on PC, build 1.0.2.1, single player
 - A game runner with VISE turned on
 - Windows 11
 
-Version 0.6 was played on Tequila 1.1.0 (Native mode) with VISE 1.2.0; 0.6.1 only changes the starting language. Classic mode and other runners are untested.
+Played on Tequila 1.1.0 (Native mode) at 1920 x 1080. Other runners, Classic mode, other screen sizes and controllers have not been tried in the game.
 
 ## Install
 
-Close the game and back up your saves first.
+Close the game and its launcher, and back up your saves first.
 
-1. Download [`PhoneRadio-GTAVI-v0.6.1-beta.zip`](download/PhoneRadio-GTAVI-v0.6.1-beta.zip) and extract it.
-2. In the launcher: **MODS > INSTALL MOD**, choose `1-INSTALL-MOD.zip`. It must say **Enabled**. Close the launcher.
-3. Copy the `PhoneRadio` folder from `2-COPY-THIS-FOLDER` into the `plugins` folder of the mode you use:
+1. **Coming from 0.6 or older?** Use **REMOVE** in the launcher, then delete `plugins\phone_station.asi` if it is still there. Do not run PhoneRadio together with AuxVI or another custom radio mod.
+2. Download [`PhoneRadio-GTAVI-v0.7.0-beta.zip`](download/PhoneRadio-GTAVI-v0.7.0-beta.zip) and extract it.
+3. Copy `phone_radio.asi` and the folder `PhoneRadio` into the `plugins` folder of the mode you use:
    - Native: `tequila-win64\native\plugins`
    - Classic: `tequila-win64\plugins`
    - Other runners: the `plugins` folder next to `vise_core.dll`
-4. Start the game as usual. The player opens and closes with the game.
-
-You copy the folder yourself because the launcher does not install `.exe` files.
+4. Start the game. The player opens and closes with it.
 
 ## Use
 
-Get in a car, turn the radio to the last station (pink logo), park and press **Delete**. Signing in to YouTube is optional; without it you may hear ads.
+Get in a car and turn the radio to the pink PhoneRadio station. Then press **Delete**.
 
 | Key | Action |
 |---|---|
-| Delete | Open or close the music panel |
+| Delete | Open or close the panel |
+| Q or Left arrow, held | The radio menu, with what plays now |
 | Page Down / Page Up | Next / previous song |
 | \ | Pause or play |
 | = / - | Louder / quieter |
+| Home | Move the open panel up or down |
 
-Change keys and language in the panel under **Settings** (`ภาษา / Language`).
-
-Phone remote: **Settings > Phone remote > On**, then open the address shown on a phone on the same Wi-Fi. Anyone with that address can control your music, so do not share it.
+- **Move the panel:** hold an empty part of it with the mouse and drag. It remembers the place.
+- **Thai:** Settings > `Language / ภาษา`.
+- **Sign in:** Settings > YouTube Music account. You sign in on Google's own page.
+- **Without signing in, or without Premium, you may hear ads.**
+- **Other keys:** edit `plugins\phone_radio.ini` while the game is closed.
+- **Phone remote:** Settings > Phone remote, then open the address on a phone on the same Wi-Fi. Anyone with that address can control your music, so do not share it.
 
 ## Problems
 
-- **No new station:** check that VISE is on and the game is build 1.0.2.1.
-- **Station is there but Delete does nothing:** step 3 is missing or the folder is in the wrong place.
-- **Game crashes at start:** delete `plugins\phone_station.asi`.
-- **Report a problem:** attach `plugins\phone_station.log`.
+- **No station:** check that VISE is on and the game is build 1.0.2.1.
+- **The station is there but nothing plays:** the folder `PhoneRadio` is missing beside `phone_radio.asi`.
+- **The game crashes at start:** delete `plugins\phone_radio.asi`.
+- **Report a problem:** attach `vise.log` from the folder of the game runner. Read it first: it holds the names of the songs you played.
 
-To remove it, use **REMOVE** in the launcher and delete `plugins\PhoneRadio`. Your sign-in and settings are in `%LOCALAPPDATA%\PhoneRadio`; delete that folder too, and never send it to anyone.
+To remove it, delete `phone_radio.asi`, `phone_radio.ini` and the folders `PhoneRadio` and `phone_radio` from `plugins`. Your sign-in is in `%LOCALAPPDATA%\PhoneRadio`: delete it too, and never send that folder to anyone.
 
 ## Safety
 
 - The files are not digitally signed, so Windows may warn you. The source is in [`source`](source).
-- It contacts only YouTube/Google and lrclib.net (song title and artist, to find lyrics).
-- It changes the station list in the game's memory only, not the game's files.
-- Checksums are in [`SHA256.txt`](SHA256.txt). Check with `Get-FileHash .\PhoneRadio-GTAVI-v0.6.1-beta.zip`.
+- It contacts YouTube and Google, and lrclib.net (song title, artist and length, to find the words).
+- While the panel is open, the mouse works the panel and not the game.
+- Checksums are in [`SHA256.txt`](SHA256.txt).
 
 ## Build
 
-- `source\build.ps1` uses the C# compiler in Windows and needs the Windows 10 SDK (10.0.19041.0). Put `Microsoft.Web.WebView2.Core.dll`, `Microsoft.Web.WebView2.WinForms.dll` and the x64 `WebView2Loader.dll` from the NuGet package `Microsoft.Web.WebView2` next to it.
-- The plugin, with Zig 0.15.1, in `source\station`:
-  `zig build-lib -dynamic -O ReleaseSafe -target x86_64-windows-gnu -fstrip --name phone_station station.zig -luser32 -ladvapi32`, then rename the `.dll` to `.asi`.
+See [`source/BUILD.md`](source/BUILD.md).
 
-## Credits and notice
+## Credits
 
-**[AuxVI](https://github.com/MenfaMAN/auxvi) by [MenfaMAN](https://github.com/MenfaMAN)** gave this mod its idea, and its published source (AGPL-3.0) is where the knowledge of the game's radio list comes from. PhoneRadio is a separate project and is not made or endorsed by AuxVI.
+- **[AuxVI](https://github.com/MenfaMAN/auxvi) by [MenfaMAN](https://github.com/MenfaMAN)**: the mod this one is built on.
+- **VISE** by letilav0: what lets mods run in the game.
+- **[LRCLIB](https://lrclib.net)** and its community: the words of the songs.
+- **Microsoft WebView2**, inside the player: see [`THIRD-PARTY.txt`](THIRD-PARTY.txt).
+- PhoneRadio is made by Flook777 with help from Claude.
 
-Thanks also to the VISE documentation (letilav0). Written with help from Claude. WebView2 is by Microsoft, see [`THIRD-PARTY.txt`](THIRD-PARTY.txt).
-
-Not affiliated with Rockstar Games, Google or YouTube. It may break those services' terms. Use at your own risk.
+Not affiliated with Rockstar Games, Google or YouTube. It may break those services' terms. Use it at your own risk.
 
 ## License
 
-Copyright (C) 2027 Flook777. PhoneRadio is free software under the [GNU Affero General Public License v3.0](LICENSE). You may use, change and share it, but if you share a changed version you must share its source under the same license. It comes with no warranty. The WebView2 files keep Microsoft's own license.
+[GNU Affero General Public License v3.0](LICENSE). AuxVI: Copyright MenfaMAN. Changes: Copyright (C) 2027 Flook777. You may use, change and share it; if you share a changed version, share its source under the same license. No warranty.

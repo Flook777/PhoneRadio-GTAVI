@@ -18,7 +18,7 @@ using Microsoft.Web.WebView2.WinForms;
 class Player : Form {
     readonly WebView2 web = new WebView2 { Dock = DockStyle.Fill };
     readonly Dictionary<string, TaskCompletionSource<string>> waiting = new Dictionary<string, TaskCompletionSource<string>>();
-    int next; public volatile string State = "{}", Title = "", Error = ""; public volatile bool Playing; bool ready; float lastVol = -1; int volBeat;
+    int next; public volatile string State = "{}", Title = "", Error = ""; public volatile bool Playing; public volatile int StateAt = Environment.TickCount; public volatile int Pid; bool ready; float lastVol = -1; int volBeat;
     readonly string profile; public Player(string folder = "youtube-profile") { profile = folder; Text = "YouTube Music - PhoneRadio"; ClientSize = new Size(1000, 640); Controls.Add(web); Load += delegate { Begin(); }; }
     // Started by the game: never in its way. The window shows only to sign in, and goes away again after.
     public bool Quiet { get { return quiet; } set { quiet = value; if (value) Aside(); } }
@@ -38,12 +38,12 @@ class Player : Form {
             c.Settings.AreDefaultScriptDialogsEnabled = false;   // "Leave site?" on every change of song: always yes; any other question gets its plain no
             c.ScriptDialogOpening += (s, e) => { if (e.Kind == CoreWebView2ScriptDialogKind.Beforeunload) e.Accept(); };
             c.NewWindowRequested += (s, e) => { e.Handled = true; if (e.Uri.StartsWith("https://")) c.Navigate(e.Uri); };
-            c.Navigate("https://music.youtube.com/"); ready = true; Program.Log("player open");
+            c.Navigate("https://music.youtube.com/"); ready = true; Pid = (int)c.BrowserProcessId; Program.Log("player open");
         } catch (Exception e) { Error = e.GetBaseException().Message; Program.Log("player " + e); }
     }
     void Got(string m) {
         int a = m.IndexOf('|'), b = a < 0 ? -1 : m.IndexOf('|', a + 1); if (b < 0) return; string k = m.Substring(0, a), id = m.Substring(a + 1, b - a - 1), v = m.Substring(b + 1);
-        if (k == "s") { if (quiet && asked && v.Contains("\"in\":true")) Away(); State = v; Playing = id == "1"; } else if (k == "t") Title = v;
+        if (k == "s") { if (quiet && asked && v.Contains("\"in\":true")) Away(); State = v; StateAt = Environment.TickCount; Playing = id == "1"; } else if (k == "t") Title = v;
         else if (k == "r") { TaskCompletionSource<string> t; lock (waiting) { if (!waiting.TryGetValue(id, out t)) return; waiting.Remove(id); } t.TrySetResult(v); }
     }
     // Any thread. The answer is JSON made by page.js.
@@ -60,7 +60,12 @@ class Player : Form {
 
 // GET only, home network only, and only with the key in the address.
 class RemoteServer {
-    public static int Port = 8787; public Func<int, string, string, bool> SetChannel; public Action Login; public string Key; readonly Func<Player> player; readonly Action<int> setVol; readonly Func<string> status; readonly Action hidePanel; TcpListener l; int bad;
+    public static int Port = 8787; public Func<int, string, string, bool> SetChannel; public Action Login; public string Key; public volatile float Gain; public volatile int Heard = Environment.TickCount - 60000; readonly Queue<string> asks = new Queue<string>();
+    // What a phone asks for while the panel in the game is in charge: kept for the panel, which has the list of songs.
+    string Later(string what) { lock (asks) { asks.Enqueue(what); while (asks.Count > 8) asks.Dequeue(); } return "{\"ok\":true}"; }
+    string Asked() { lock (asks) { var s = "[" + string.Join(",", asks) + "]"; asks.Clear(); return s; } }
+    static string Id(string s) { var b = new StringBuilder(); foreach (char c in s) if (char.IsLetterOrDigit(c) || c == '_' || c == '-') b.Append(c); return b.ToString(); }
+     readonly Func<Player> player; readonly Action<int> setVol; readonly Func<string> status; readonly Action hidePanel; TcpListener l; int bad;
     public RemoteServer(Func<Player> p, Action<int> vol, Func<string> st, Action hide) {
         hidePanel = hide; player = p; setVol = vol; status = st; string f = Path.Combine(Program.Dir, "remote-key.txt"); try { Key = File.ReadAllText(f).Trim(); } catch { }
         if (string.IsNullOrEmpty(Key) || Key.Length < 8) { var b = new byte[8]; using (var r = RandomNumberGenerator.Create()) r.GetBytes(b); const string a = "23456789abcdefghjkmnpqrstuvwxyz"; Key = ""; foreach (var x in b) Key += a[x % a.Length]; File.WriteAllText(f, Key); }
@@ -75,16 +80,24 @@ class RemoteServer {
     void Loop() { var me = l; while (true) { TcpClient c; try { c = me.AcceptTcpClient(); } catch { return; } ThreadPool.QueueUserWorkItem(delegate { try { using (c) Serve(c); } catch { } }); } }
     void Serve(TcpClient c) {
         if (!Home(((IPEndPoint)c.Client.RemoteEndPoint).Address) || bad > 200) return; c.ReceiveTimeout = c.SendTimeout = 8000; var s = c.GetStream();
-        var buf = new byte[8192]; int n = 0; while (n < buf.Length) { int r = s.Read(buf, n, buf.Length - n); if (r <= 0) return; n += r; if (Encoding.ASCII.GetString(buf, 0, n).Contains("\r\n\r\n")) break; }
+        var buf = new byte[32768]; int n = 0; while (n < buf.Length) { int r = s.Read(buf, n, buf.Length - n); if (r <= 0) return; n += r; if (Encoding.ASCII.GetString(buf, 0, n).Contains("\r\n\r\n")) break; }
         var line = Encoding.ASCII.GetString(buf, 0, n).Split('\r')[0].Split(' '); if (line.Length < 2 || line[0] != "GET") { Send(s, "405 No", "text/plain", ""); return; }
         int q = line[1].IndexOf('?'); string path = q < 0 ? line[1] : line[1].Substring(0, q); var arg = new Dictionary<string, string>();
         if (q >= 0) foreach (var p in line[1].Substring(q + 1).Split('&')) { int e = p.IndexOf('='); if (e > 0) arg[p.Substring(0, e)] = Uri.UnescapeDataString(p.Substring(e + 1).Replace('+', ' ')); }
         var part = path.Trim('/').Split('/'); if (part[0] != Key) { Interlocked.Increment(ref bad); Send(s, "404 No", "text/plain", ""); return; }
         if (part.Length == 1) { Send(s, "200 OK", "text/html; charset=utf-8", Program.Text("remote.html").Replace("<html lang=\"th\">", "<html lang=\"" + Set.Get("lang") + "\">")); return; }
         Func<string, string> A = k => { string v; return arg.TryGetValue(k, out v) ? v : ""; }; var pl = player(); string o;
-        if (part[1] == "state") o = "{\"play\":" + (pl == null ? "{}" : pl.State) + "," + status() + "}";
+        bool mine = IPAddress.IsLoopback(((IPEndPoint)c.Client.RemoteEndPoint).Address);
+        if (part[1] == "engine" && mine) { Heard = Environment.TickCount; float g; if (pl != null && float.TryParse(A("gain"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out g)) { Gain = Math.Max(0f, Math.Min(1f, g)); }   // the window's own thread passes it on: the browser is not to be touched from here
+            o = "{\"play\":" + (pl == null ? "{}" : pl.State) + ",\"age\":" + (pl == null ? 0 : Environment.TickCount - pl.StateAt) + ",\"pid\":" + (pl == null ? 0 : pl.Pid) + ",\"phone\":\"" + (Set.Get("phone") == "1" ? "http://" + Address() + ":" + Port + "/" + Key : "") + "\",\"asks\":" + Asked() + "}"; }
+        else if (part[1] == "state") o = "{\"play\":" + (pl == null ? "{}" : pl.State) + "," + status() + "}";
         else if (pl == null) o = Set.L("{\"ok\":false,\"e\":\"\u0e22\u0e31\u0e07\u0e44\u0e21\u0e48\u0e44\u0e14\u0e49\u0e40\u0e1b\u0e34\u0e14\u0e15\u0e31\u0e27\u0e40\u0e25\u0e48\u0e19\u0e1a\u0e19\u0e04\u0e2d\u0e21\"}", "{\"ok\":false,\"e\":\"The player on the PC is not open yet\"}");
+        else if (Program.Engine && A("from") != "game" && part[1] == "play") o = Later("{\"v\":\"" + Id(A("v")) + "\",\"l\":\"" + Id(A("l")) + "\"}");
+        else if (Program.Engine && A("from") != "game" && part[1] == "playlist") o = Later("{\"l\":\"" + Id(A("id")) + "\"}");
+        else if (Program.Engine && A("from") != "game" && part[1] == "cmd" && !A("c").StartsWith("seek")) o = Later("{\"c\":\"" + Id(A("c")) + "\"}");
         else switch (part[1]) {
+            case "raw": if (!mine) { Send(s, "404 No", "text/plain", ""); return; } o = pl.Ask("raw", A("what") + "\n" + A("body"), 18000); break;
+            case "load": if (!mine) { Send(s, "404 No", "text/plain", ""); return; } o = pl.Ask("load", Id(A("v")) + "," + A("t"), 6000); break;
             case "search": o = pl.Ask("search", A("q").Replace("\n", " ") + "\n" + A("f"), 15000); break; case "open": o = pl.Ask("open", A("id").Replace("\n", "") + "\n" + A("p"), 15000); break;
             case "play": o = pl.Ask("play", A("v").Replace(",", "") + "," + A("l"), 5000); break; case "playlist": o = pl.Ask("playlist", A("id"), 12000); break;
             case "cmd": o = pl.Ask("cmd", A("c"), 4000); break; case "set": o = "{\"ok\":" + (Set.Put(A("k"), A("v")) ? "true" : "false") + "}"; break; case "channel": o = Channel(pl, A("n"), A("id"), A("name")); break; case "login": if (Login != null) Login(); o = "{\"ok\":true}"; break; case "panel": hidePanel(); o = "{\"ok\":true}"; break;

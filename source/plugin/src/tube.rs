@@ -1,0 +1,1391 @@
+//! YouTube Music as a source that is browsed and picked from in the game, as Spotify is.
+//!
+//! - Browsing (home, search, playlists, albums, podcasts, their songs) is plain requests of ours to the
+//!   addresses the service's own page asks: no browser runs for it.
+//! - Playing is the service's own player for others' pages (`tube_page`) in a browser of its own, unseen, started
+//!   with the first song and closed again when nobody has listened for a while: it holds no memory until then or
+//!   after. Its advertisements play. Signed in or not: a page with a control link is stopped by the service
+//!   after 40 to 60 s of a song, so no song is ever played in one.
+//! - What plays next, shuffle and repeat are kept here, so the page has nothing to do but play one song.
+//! - Signing in is the listener's, in an ordinary window of that browser. Nothing here reads the login: with
+//!   one, the listener's own lists are asked for by the service's page itself, over the browser's control link.
+//!   That page and the player share the folder with the login, so there is one of them at a time: the lists
+//!   are fetched before the first song, and what came is kept for while one plays.
+//! - The sound is taken as before (`desktop`), and the browser ends with the game, however the game ends.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SET_INFORMATION, SetPriorityClass, ABOVE_NORMAL_PRIORITY_CLASS};
+
+use crate::desktop::Desktop;
+use crate::devices::Device;
+use crate::modes::{Modes, Repeat};
+use crate::remote::{Needs, View};
+use crate::search::{Found, Hit, OF_A_KIND, What};
+use crate::soloist::{App, Now};
+use crate::webapi::{Entry, LIKED};
+use crate::ytmusic;
+
+#[path = "tube_links.rs"]
+mod links;
+pub use links::COPY_FIRST;
+
+const SITE: &str = "https://music.youtube.com";
+const VERSION: &str = "1.20261215.01.00";
+const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
+const TIMEOUT: Duration = Duration::from_secs(20);
+/// The radio is behind the page by this much, in seconds.
+const BEHIND: f64 = 0.2;
+/// Nobody listened for this long: the song is held until somebody does.
+const LEFT_AFTER: Duration = Duration::from_millis(1500);
+const TICK: Duration = Duration::from_millis(60);
+/// How often the page is asked how far it is.
+const LOOK_EVERY: Duration = Duration::from_millis(1000);
+/// While a song plays along: a press is still answered within this.
+const CALM_TICK: Duration = Duration::from_millis(120);
+/// A song that plays by its clock, and of which nothing was heard for this long, is started again where it is.
+const MUTE_AFTER: Duration = Duration::from_secs(6);
+/// And not again before this: some songs do hold their breath.
+/// Nothing at all is heard for this long, whatever the page says (an advert that does not end, a player that stands
+/// still): the browser is started anew. The second time in a row the next song is taken.
+const LOST_AFTER: Duration = Duration::from_secs(40);
+/// A player that stands although it was not told to is started again this often.
+const NUDGE_EVERY: Duration = Duration::from_secs(5);
+const MUTE_AGAIN: Duration = Duration::from_secs(30);
+/// So long after a song began what the page no longer needs is let go of.
+const SLIM_AFTER: Duration = Duration::from_secs(8);
+/// A song that has not begun by then has an advert before it.
+const ADVERT_AFTER: Duration = Duration::from_secs(5);
+/// Asks a search for songs only.
+const SONGS: &str = "EgWKAQIIAWoKEAkQBRAKEAMQBA==";
+/// What the browser takes is read this often while the Settings page shows it.
+const METER_EVERY: Duration = Duration::from_secs(2);
+/// Lies there once the window to sign in to Spotify was opened.
+const SPOTIFY_IN: &str = "spotify-free-signed-in";
+const PAGES_MOST: usize = 5;
+/// Rows of the service's own first page on ours.
+const HOME_ROWS: usize = 5;
+const RECENT_MOST: usize = 14;
+const RECENT: &str = "ytmusic-recent.json";
+/// Lies there once a listener signed in: only then is the browser started for their lists.
+const SIGNED_IN: &str = "ytmusic-signed-in";
+/// The liked songs, named as those of Spotify are told apart in the panel.
+const LIKED_URI: &str = "yt:LM:collection";
+/// So many of the listener's playlists are looked into beforehand: a private one cannot be while a song plays.
+const AHEAD_MOST: usize = 60;
+/// What the page's own volume is until its sound is ours: heard by Windows, not by the listener.
+const HUSHED: u32 = 1;
+
+/// The first process of the unseen browser while it runs; 0 otherwise.
+static RUNS: AtomicU32 = AtomicU32::new(0);
+
+/// Whether process `pid` is the unseen browser of this game.
+pub fn is_ours(pid: u32) -> bool {
+    pid != 0 && RUNS.load(Ordering::SeqCst) == pid
+}
+
+#[derive(Default)]
+struct Inner {
+    /// What plays one after the other, and which of it plays.
+    list: Vec<Entry>,
+    at: usize,
+    /// What that list is called; empty for a song picked by itself.
+    from: String,
+    /// The same list as it was before it was shuffled.
+    straight: Vec<Entry>,
+    /// Queued by hand: plays before the rest of the list.
+    queued: Vec<Entry>,
+    playing: Option<Entry>,
+    /// Where it is, as the page said, for a browser that is started again.
+    seconds: f64,
+    length: f64,
+    /// To be given to the page: a song, from this second on.
+    load: Option<f64>,
+    /// Goes up with every pick: what an older one still fetches is dropped.
+    pick: u32,
+    shuffle: bool,
+    repeat: Repeat,
+    /// The listener paused while no browser ran.
+    paused: bool,
+    waiting: bool,
+    /// The song version played in place of a music video: the video's uri, and what the page has instead.
+    instead: Option<(String, String)>,
+    /// The page plays an advert before the song.
+    advert: bool,
+    /// When `seconds` was so, while it plays; None while it stands.
+    moving: Option<Instant>,
+    /// To be moved to there.
+    seek: Option<f64>,
+    view: Arc<View>,
+    news: Vec<String>,
+    signed_in: bool,
+    /// Since when the player says that nobody is.
+    signed_out: Option<Instant>,
+}
+
+impl Inner {
+    /// Where the song is now, as the radio gives it: what was taken is on its way for a moment.
+    fn place(&self) -> f64 {
+        self.moving.map_or(self.seconds, |since| (self.seconds + since.elapsed().as_secs_f64() - BEHIND).max(0.0))
+    }
+}
+
+pub struct Tube {
+    inner: Mutex<Inner>,
+    /// Questions for the page, put by the threads that fetch lists.
+    page: Mutex<Option<Page>>,
+    /// It was closed since the last look: the lists are to be asked for anew.
+    signed: AtomicBool,
+    /// The listener's own lists as they last came, by what was asked for.
+    kept: Mutex<std::collections::HashMap<String, Vec<Entry>>>,
+    /// The playlists still to be looked into beforehand.
+    ahead: Mutex<Vec<String>>,
+    folder: PathBuf,
+    side: Arc<Desktop>,
+    /// Spotify without Premium plays here too, in its own player: what is in its playlists is known there.
+    free: std::sync::OnceLock<Arc<crate::free::Free>>,
+    /// The playlists added by their link.
+    links: links::Links,
+    agent: ureq::Agent,
+    log: fn(&str),
+}
+
+impl Tube {
+    /// `folder` is the plugin's own; `side` looks after the browser's sound.
+    pub fn new(folder: PathBuf, side: Arc<Desktop>, log: fn(&str)) -> Tube {
+        let signed_in = folder.join(SIGNED_IN).is_file();
+        let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
+        let agent = ureq::Agent::config_builder().max_idle_connections(1).max_idle_connections_per_host(1).input_buffer_size(32 * 1024).output_buffer_size(16 * 1024).timeout_global(Some(TIMEOUT)).tls_config(tls).build().into();
+        let tube = Tube { inner: Mutex::new(Inner { signed_in, ..Inner::default() }), page: Mutex::new(None), signed: AtomicBool::new(false), kept: Mutex::default(), ahead: Mutex::default(), free: std::sync::OnceLock::new(), links: links::Links::new(&folder), folder, side, agent, log };
+        tube.changed(&mut tube.inner());
+        tube
+    }
+
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn signed_in(&self) -> bool {
+        self.inner().signed_in
+    }
+
+    pub fn and_free(&self, free: Arc<crate::free::Free>) {
+        let _ = self.free.set(free);
+    }
+
+    /// The listener opened the window to sign in to Spotify once.
+    pub fn in_spotify(&self) -> bool {
+        self.folder.join(SPOTIFY_IN).is_file()
+    }
+
+    /// The other service was chosen: nothing of the one before plays on.
+    pub fn leave(&self) {
+        let mut inner = self.inner();
+        let pick = inner.pick.wrapping_add(1);
+        *inner = Inner { pick, signed_in: inner.signed_in, shuffle: inner.shuffle, repeat: inner.repeat, view: inner.view.clone(), ..Inner::default() };
+        self.changed(&mut inner);
+    }
+
+    pub fn liked_songs(&self) -> Option<String> {
+        self.signed_in().then(|| LIKED_URI.to_string())
+    }
+
+    pub fn view(&self) -> Arc<View> {
+        self.inner().view.clone()
+    }
+
+    pub fn take_news(&self) -> Option<String> {
+        self.inner().news.pop()
+    }
+
+    /// Puts together what the panel shows of the player's side.
+    fn changed(&self, inner: &mut Inner) {
+        let next: Vec<Entry> = inner.queued.iter().chain(inner.list.iter().skip(inner.at + 1)).take(12).cloned().collect();
+        let before = inner.at.checked_sub(1).and_then(|at| inner.list.get(at)).cloned();
+        let (from, spot) = (inner.from.clone(), ((inner.at + 1).min(inner.list.len()), inner.list.len()));
+        let car = Device { id: "car".into(), name: "This car".into(), kind: "Speaker".into(), active: true, restricted: false, ours: true };
+        let modes = Modes { shuffle: inner.shuffle, repeat: inner.repeat, can_shuffle: true, can_repeat: true };
+        inner.view = Arc::new(View { version: inner.view.version.wrapping_add(1), modes: Some(modes), needs: Needs::Nothing, queue: next, queue_known: true, before, from, spot, devices: vec![car], devices_known: true, elsewhere: None });
+    }
+
+    /// What plays: the page's own word on where it is, with the song as it was picked.
+    pub fn now(&self) -> Now {
+        let page = self.side.now();
+        let inner = self.inner();
+        let Some(song) = &inner.playing else {
+            return Now { paused: true, volume: page.volume, heard: page.heard, ready: true, app: App::NotUsed, ..Now::default() };
+        };
+        let length = if inner.length > 1.0 { inner.length } else { song.seconds };
+        Now {
+            uri: song.uri.clone(),
+            title: song.title.clone(),
+            // An advert before the song stands at 0:00: said, or it looks as if nothing plays.
+            by: if inner.advert { "Starting: an advert may come first".to_string() } else { song.by.clone() },
+            episode: false,
+            seconds: inner.place().min(length.max(1.0)),
+            length,
+            paused: inner.paused,
+            shuffle: inner.shuffle,
+            volume: page.volume,
+            cover: song.image.clone(),
+            heard: page.heard,
+            ready: true,
+            album: String::new(),
+            app: App::NotUsed,
+        }
+    }
+
+    /// Plays `uri` out of `context` (a playlist, an album, a show), or alone with songs like it to follow.
+    /// Fetched on a thread of its own; `known` is what is there of the context's songs already.
+    pub fn play(self: &Arc<Tube>, uri: &str, context: Option<&str>, title: &str, known: Vec<Entry>, head: Option<Entry>) {
+        let pick = {
+            let mut inner = self.inner();
+            inner.shuffle |= crate::modes::MIX.swap(false, Ordering::SeqCst);
+            inner.pick += 1;
+            inner.paused = false;
+            inner.from = head.as_ref().map(|head| head.title.clone()).unwrap_or_default();
+            inner.pick
+        };
+        if let Some(head) = head.filter(|head| head.uri.starts_with("yt:")) {
+            self.remember(head);
+        }
+        let (tube, uri, context, title) = (self.clone(), uri.to_string(), context.map(str::to_string), title.to_string());
+        let run = move || {
+            // Spotify's songs come this way too, for somebody without Premium.
+            let song = uri.contains(":track:");
+            let whole = if song { context } else { Some(uri.clone()) };
+            // A song already in view begins at once; the rest of its list follows.
+            if let Some(entry) = known.iter().find(|entry| song && entry.uri == uri) {
+                tube.take_list(pick, vec![entry.clone()], 0, true);
+            } else if song {
+                tube.take_list(pick, vec![Entry { title: title.clone(), uri: uri.clone(), ..Entry::default() }], 0, true);
+            }
+            if song && whole.is_none() && uri.starts_with("spotify:") {
+                return;
+            }
+            let got = match &whole {
+                Some(_) if !known.is_empty() => Ok(known),
+                Some(whole) => tube.tracks(whole),
+                None => tube.like(&uri),
+            };
+            match got {
+                Ok(list) if !list.is_empty() => {
+                    let at = if song { list.iter().position(|entry| entry.uri == uri) } else { Some(0) };
+                    tube.take_list(pick, list, at.unwrap_or(0), !song);
+                }
+                Ok(_) => tube.failed(&title, "nothing in it can be played"),
+                Err(error) => tube.failed(&title, &error),
+            }
+        };
+        if let Err(error) = std::thread::Builder::new().name("youtube pick".into()).spawn(run) {
+            self.failed("", &error.to_string());
+        }
+    }
+
+    fn failed(&self, title: &str, error: &str) {
+        (self.log)(&format!("YouTube Music: {title} could not be fetched: {error}"));
+        self.inner().news.push("No answer: look at your connection and try again".into());
+    }
+
+    /// `begin`: what it begins with is to be started; else that plays already and only what follows is new.
+    fn take_list(&self, pick: u32, list: Vec<Entry>, at: usize, begin: bool) {
+        let mut inner = self.inner();
+        if inner.pick != pick {
+            return;
+        }
+        inner.straight = list.clone();
+        (inner.list, inner.at) = (list, at);
+        if inner.shuffle {
+            let first = if begin && at == 0 && inner.list.len() > 1 { random(inner.list.len()) } else { at };
+            inner.at = first;
+            shuffle(&mut inner);
+        }
+        let entry = inner.list.get(inner.at).cloned();
+        if begin {
+            self.begin(&mut inner, entry);
+        } else {
+            // Its cover and length may only be known now.
+            inner.playing = entry.or(inner.playing.take());
+        }
+        self.changed(&mut inner);
+    }
+
+    fn begin(&self, inner: &mut Inner, entry: Option<Entry>) {
+        if let Some(entry) = entry {
+            (inner.seconds, inner.length, inner.load, inner.paused, inner.waiting) = (0.0, entry.seconds, Some(0.0), false, true);
+            (inner.moving, inner.seek) = (None, None);
+            inner.playing = Some(entry);
+        }
+    }
+
+    /// On to the next, or back. `ended`: the song came to its end by itself.
+    fn step(&self, forward: bool, ended: bool) {
+        let mut inner = self.inner();
+        if inner.playing.is_none() {
+            return;
+        }
+        if ended && inner.repeat == Repeat::One {
+            let same = inner.playing.clone();
+            return self.begin(&mut inner, same);
+        }
+        if forward && !inner.queued.is_empty() {
+            let next = inner.queued.remove(0);
+            self.begin(&mut inner, Some(next));
+            return self.changed(&mut inner);
+        }
+        let count = inner.list.len();
+        let to = match forward {
+            true if inner.at + 1 < count => Some(inner.at + 1),
+            true if inner.repeat == Repeat::All && count > 0 => Some(0),
+            true => None,
+            false => Some(inner.at.saturating_sub(1)),
+        };
+        match to {
+            Some(at) => {
+                inner.at = at;
+                let entry = inner.list.get(at).cloned();
+                self.begin(&mut inner, entry);
+            }
+            None => {
+                // The list is over: it stands paused at its last song.
+                (inner.paused, inner.waiting) = (true, false);
+            }
+        }
+        self.changed(&mut inner);
+    }
+
+    pub fn skip(&self, forward: bool) {
+        // Back within a song that has played for a while is to its start, as in any player.
+        let mut inner = self.inner();
+        // While a song is only starting, the page still says where the one before it stood: that is no word of this one.
+        if !forward && !inner.waiting && inner.place() > 4.0 {
+            let same = inner.playing.clone();
+            return self.begin(&mut inner, same);
+        }
+        drop(inner);
+        self.step(forward, false);
+    }
+
+    /// Pauses or carries on. Gives whether it is paused now.
+    pub fn toggle_pause(&self) -> bool {
+        // The thread that looks after the page sees to it; without a browser, `run` starts one.
+        let mut inner = self.inner();
+        if inner.playing.is_none() {
+            return true;
+        }
+        (inner.seconds, inner.moving) = (inner.place(), None);
+        inner.paused = !inner.paused;
+        inner.paused
+    }
+
+    /// False when nothing plays that could be moved in.
+    /// To the part `part` of the song, 0 to 1.
+    pub fn seek_to(&self, part: f32) -> bool {
+        let (at, length) = { let inner = self.inner(); (inner.place(), inner.length) };
+        length > 1.0 && self.seek_by(f64::from(part.clamp(0.0, 1.0)) * (length - 2.0).max(0.0) - at)
+    }
+
+    pub fn seek_by(&self, seconds: f64) -> bool {
+        let mut inner = self.inner();
+        if inner.playing.is_none() || inner.length < 1.0 {
+            return false;
+        }
+        let to = (inner.place() + seconds).clamp(0.0, inner.length - 1.0);
+        (inner.seconds, inner.seek) = (to, Some(to));
+        inner.moving = inner.moving.map(|_| Instant::now());
+        true
+    }
+
+    pub fn flip_shuffle(&self) -> String {
+        let mut inner = self.inner();
+        inner.shuffle = !inner.shuffle;
+        if inner.shuffle {
+            shuffle(&mut inner);
+        } else {
+            let playing = inner.list.get(inner.at).map(|entry| entry.uri.clone());
+            inner.list = inner.straight.clone();
+            inner.at = inner.list.iter().position(|entry| Some(&entry.uri) == playing.as_ref()).unwrap_or(0);
+        }
+        self.changed(&mut inner);
+        format!("Shuffle {}", if inner.shuffle { "on" } else { "off" })
+    }
+
+    pub fn step_repeat(&self) -> String {
+        let mut inner = self.inner();
+        inner.repeat = inner.repeat.next();
+        self.changed(&mut inner);
+        inner.repeat.said().to_string()
+    }
+
+    /// `song` plays after what plays.
+    pub fn add(&self, song: &Entry) -> String {
+        if !song.uri.contains(":track:") {
+            return "Open it and hold on a song to queue that one".to_string();
+        }
+        let mut inner = self.inner();
+        if inner.playing.is_none() {
+            self.begin(&mut inner, Some(song.clone()));
+            return format!("Playing {}", song.title);
+        }
+        inner.queued.push(song.clone());
+        self.changed(&mut inner);
+        format!("Added to the queue: {}", song.title)
+    }
+
+    // ---- What is browsed.
+
+    fn body(more: Value) -> Value {
+        let mut body = json!({ "context": { "client": { "clientName": "WEB_REMIX", "clientVersion": VERSION, "hl": "en" } } });
+        if let (Some(body), Value::Object(more)) = (body.as_object_mut(), more) {
+            body.extend(more);
+        }
+        body
+    }
+
+    /// Asks as anybody would who is not signed in.
+    fn ask(&self, what: &str, more: Value) -> Result<Value, String> {
+        let request = self.agent.post(format!("{SITE}/youtubei/v1/{what}?prettyPrint=false")).header("Content-Type", "application/json").header("User-Agent", AGENT).header("Origin", SITE).header("Cookie", "SOCS=CAI");
+        let mut response = request.send(Tube::body(more).to_string()).map_err(|error| format!("{what}: {error}"))?;
+        let text = response.body_mut().with_config().limit(12 * 1024 * 1024).read_to_string().map_err(|error| format!("{what}: {error}"))?;
+        serde_json::from_str(&text).map_err(|error| format!("{what}: {error}"))
+    }
+
+    /// Asks as the listener: the player does it, with the login only it has.
+    fn ask_own(&self, id: &str) -> Result<Value, String> {
+        // Right after the start the player's page may still be coming up.
+        // A question put to it before that is lost, and waited for in vain.
+        crate::engine::ready(&self.folder, &AtomicBool::new(false))?;
+        let since = Instant::now();
+        while !crate::engine::look(None).is_ok_and(|said| said.signed_in) {
+            if since.elapsed() > Duration::from_secs(12) {
+                return Err("nobody is signed in".into());
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let mut answer = crate::engine::raw("browse", &json!({ "browseId": id }));
+        for _ in 0..8 {
+            if answer.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(700));
+            answer = crate::engine::raw("browse", &json!({ "browseId": id }));
+        }
+        answer
+    }
+
+    /// One of the listener's own lists: as it is now, or as it last came while a song plays.
+    fn own(&self, key: &str, fetch: impl FnOnce() -> Result<Vec<Entry>, String>) -> Result<Vec<Entry>, String> {
+        let kept = || self.kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match fetch() {
+            Ok(rows) => {
+                kept().insert(key.to_string(), rows.clone());
+                Ok(rows)
+            }
+            Err(error) => kept().get(key).cloned().ok_or(error),
+        }
+    }
+
+    fn ahead(&self) -> MutexGuard<'_, Vec<String>> {
+        self.ahead.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn page(&self) -> MutexGuard<'_, Option<Page>> {
+        self.page.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn playlists(&self) -> Result<Vec<Entry>, String> {
+        if self.signed_in() {
+            let all = self.own("playlists", || Ok(only(cards(&self.ask_own("FEmusic_liked_playlists")?), ":playlist:")))?;
+            // The liked songs have a place of their own at the front.
+            let all: Vec<Entry> = all.into_iter().filter(|entry| entry.uri != "yt:playlist:VLLM").collect();
+            // From the last to the first: they are taken from the end.
+            let fresh = |uri: &String| !self.kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(uri);
+            *self.ahead() = all.iter().take(AHEAD_MOST).map(|entry| entry.uri.clone()).rev().chain([LIKED_URI.to_string()]).filter(fresh).collect();
+            return Ok(all);
+        }
+        let mut all = only(cards(&self.ask("browse", json!({ "browseId": "FEmusic_home" }))?), ":playlist:");
+        for entry in only(cards(&self.ask("browse", json!({ "browseId": "FEmusic_charts" }))?), ":playlist:") {
+            if !all.iter().any(|known| known.uri == entry.uri) {
+                all.push(entry);
+            }
+        }
+        Ok(all)
+    }
+
+    /// What the service puts on its own first page for the listener: mixes made for them, songs to go on with, charts.
+    pub fn home(&self) -> Result<Vec<(String, Vec<Entry>)>, String> {
+        let own = self.signed_in();
+        let ask = |body: Value| if own { crate::engine::raw("browse", &body) } else { self.ask("browse", body) };
+        let got = ask(json!({ "browseId": "FEmusic_home" }))?;
+        let mut shelves = rows_of(&got);
+        // It gives the first few; one more helping is enough.
+        if let Some(token) = first(&got, "nextContinuationData").and_then(|data| data["continuation"].as_str())
+            && let Ok(more) = ask(json!({ "continuation": token }))
+        {
+            shelves.extend(rows_of(&more));
+        }
+        shelves.truncate(HOME_ROWS);
+        Ok(shelves)
+    }
+
+    pub fn albums(&self) -> Result<Vec<Entry>, String> {
+        let albums = |got: Value| only(cards(&got), ":album:").into_iter().take(60).collect();
+        if self.signed_in() {
+            return self.own("albums", || self.ask_own("FEmusic_liked_albums").map(albums));
+        }
+        self.ask("browse", json!({ "browseId": "FEmusic_new_releases_albums" })).map(albums)
+    }
+
+    pub fn shows(&self) -> Result<Vec<Entry>, String> {
+        let shows = |got: Value| only(cards(&got), ":show:").into_iter().take(60).collect();
+        if self.signed_in() {
+            return self.own("shows", || self.ask_own("FEmusic_library_non_music_audio_list").map(shows));
+        }
+        // The service's page of podcasts is no longer there for somebody who is not signed in: what a search finds.
+        self.ask("search", json!({ "query": if crate::words::thai() { "พอดแคสต์" } else { "podcast" }, "params": "EgWKAQJQAWoIEBAQERADEBU=" })).map(shows)
+    }
+
+    /// The songs of a playlist or an album, the episodes of a show.
+    pub fn tracks(&self, uri: &str) -> Result<Vec<Entry>, String> {
+        if uri.starts_with("spotify:") {
+            return self.free.get().ok_or("no Spotify")?.tracks(uri);
+        }
+        if self.signed_in() { self.own(uri, || self.fetch(uri, true)) } else { self.fetch(uri, false) }
+    }
+
+    fn fetch(&self, uri: &str, own: bool) -> Result<Vec<Entry>, String> {
+        let id = if uri == LIKED_URI { "VLLM" } else { uri.rsplit(':').next().unwrap_or_default() };
+        let mut got = if uri == LIKED_URI { self.ask_own(id)? } else { self.ask("browse", json!({ "browseId": id })) .or_else(|error| if own { self.ask_own(id) } else { Err(error) })? };
+        let mut songs = only(cards(&got), ":track:");
+        // An artist's page names five songs, and the list with all of them.
+        if is_artist(uri)
+            && let Some(all) = first(&got, "musicShelfRenderer").and_then(|shelf| first(&shelf["bottomEndpoint"], "browseId")).and_then(Value::as_str)
+            && let Ok(more) = self.ask("browse", json!({ "browseId": all }))
+        {
+            let more = only(cards(&more), ":track:");
+            if more.len() > songs.len() {
+                songs = more;
+            }
+        }
+        // A private playlist is empty to anybody else.
+        if songs.is_empty() && own && uri != LIKED_URI {
+            got = self.ask_own(id)?;
+            songs = only(cards(&got), ":track:");
+        }
+        for _ in 1..PAGES_MOST {
+            let Some(token) = more_of(&got).filter(|_| uri.contains(":playlist:")) else {
+                break;
+            };
+            let Ok(next) = self.ask("browse", json!({ "continuation": token })) else {
+                break;
+            };
+            let page = only(cards(&next), ":track:");
+            if page.is_empty() {
+                break;
+            }
+            songs.extend(page);
+            got = next;
+        }
+        // The songs of an album have its cover, which only its head names.
+        let (image, thumb) = first(&got, "musicResponsiveHeaderRenderer").map(|head| pictures(&head["thumbnail"])).unwrap_or_default();
+        let by = first(&got, "musicResponsiveHeaderRenderer").map(|head| words(&head["straplineTextOne"])).unwrap_or_default();
+        for song in &mut songs {
+            if song.image.is_empty() {
+                (song.image, song.thumb) = (image.clone(), thumb.clone());
+            }
+            if song.by.is_empty() {
+                song.by.clone_from(&by);
+            }
+        }
+        Ok(songs)
+    }
+
+    /// The song `uri` and what the service would play after it.
+    fn like(&self, uri: &str) -> Result<Vec<Entry>, String> {
+        let id = uri.rsplit(':').next().unwrap_or_default();
+        Ok(only(cards(&self.ask("next", json!({ "videoId": id, "playlistId": format!("RDAMVM{id}"), "isAudioOnly": true }))?), ":track:"))
+    }
+
+    pub fn search(&self, asked: &str) -> Result<Found, String> {
+        let kinds = [(SONGS, What::Song, ":track:"), ("EgWKAQIYAWoKEAkQChAFEAMQBA==", What::Album, ":album:"), ("EgeKAQQoAEABagoQAxAEEAoQCRAF", What::Playlist, ":playlist:"), ("EgWKAQIgAWoKEAkQChAFEAMQBA==", What::Artist, ":artist:")];
+        let started = Instant::now();
+        // Each kind is a question of its own: all four at once.
+        let answers = std::thread::scope(|scope| kinds.map(|(params, ..)| scope.spawn(move || self.ask("search", json!({ "query": asked, "params": params })))).map(|thread| thread.join().unwrap_or_else(|_| Err("the search broke off".into()))));
+        if let Some(Err(error)) = answers.iter().find(|_| answers.iter().all(Result::is_err)) {
+            return Err(error.clone());
+        }
+        (self.log)(&format!("YouTube Music: a search took {} ms", started.elapsed().as_millis()));
+        let mut found = Found::default();
+        for (at, (answer, (_, what, kind))) in answers.into_iter().zip(kinds).enumerate() {
+            let entries = answer.map(|got| only(cards(&got), kind)).unwrap_or_default();
+            found.kinds[at] = entries.into_iter().take(OF_A_KIND).map(|entry| Hit { what, entry, inside: None }).collect();
+        }
+        Ok(found)
+    }
+
+    /// What was played from lately, kept on this PC.
+    pub fn recent(&self) -> Vec<Entry> {
+        let read = || serde_json::from_str::<Value>(&std::fs::read_to_string(self.folder.join(RECENT)).ok()?).ok();
+        let text = |item: &Value, name: &str| item[name].as_str().unwrap_or_default().to_string();
+        read().and_then(|kept| kept.as_array().map(|kept| kept.iter().map(|item| Entry { title: text(item, "title"), by: text(item, "by"), uri: text(item, "uri"), image: text(item, "image"), thumb: text(item, "thumb"), ..Entry::default() }).collect())).unwrap_or_default()
+    }
+
+    fn remember(&self, head: Entry) {
+        let mut kept = self.recent();
+        kept.retain(|entry| entry.uri != head.uri);
+        kept.insert(0, head);
+        kept.truncate(RECENT_MOST);
+        let kept: Vec<Value> = kept.iter().map(|entry| json!({ "title": entry.title, "by": entry.by, "uri": entry.uri, "image": entry.image, "thumb": entry.thumb })).collect();
+        let _ = std::fs::write(self.folder.join(RECENT), Value::Array(kept).to_string());
+    }
+
+    // ---- The unseen browser.
+
+    /// Opens an ordinary window to sign in with: the unseen browser gives way to it.
+    pub fn sign_in(self: &Arc<Tube>) -> String {
+        let (folder, log) = (self.folder.clone(), self.log);
+        let _ = std::thread::Builder::new().name("youtube sign in".into()).spawn(move || {
+            let done = crate::engine::ready(&folder, &AtomicBool::new(false)).and_then(|_| crate::engine::sign_in());
+            log(&format!("YouTube Music: the window to sign in: {done:?}"));
+        });
+        "Sign in in the window that opens, then come back to the game".to_string()
+    }
+
+    /// The phone's page is switched on, or off again.
+    pub fn switch_phone(self: &Arc<Tube>) -> String {
+        let on = crate::engine::state().phone.is_empty();
+        let (folder, log) = (self.folder.clone(), self.log);
+        let _ = std::thread::Builder::new().name("phone page".into()).spawn(move || {
+            let done = crate::engine::ready(&folder, &AtomicBool::new(false)).and_then(|_| crate::engine::set("phone", if on { "1" } else { "0" })).and_then(|()| crate::engine::look(None).map(drop));
+            log(&format!("PhoneRadio: the phone's page: on {on}: {done:?}"));
+        });
+        if on { "Phone remote: On" } else { "Phone remote: Off" }.to_string()
+    }
+
+    /// Whether the window to sign in with was closed since this was last asked.
+    pub fn take_signed(&self) -> bool {
+        self.signed.swap(false, Ordering::SeqCst)
+    }
+
+    /// Spotify is not offered here.
+    pub fn sign_in_spotify(self: &Arc<Tube>) -> String {
+        "Spotify is not part of PhoneRadio".to_string()
+    }
+
+    /// The player's word on the login, and what a phone asks for, whether a song plays or not.
+    fn heed(self: &Arc<Tube>, said: &crate::engine::State) {
+        // A page that is only coming up says for a moment that nobody is signed in.
+        let since = {
+            let mut inner = self.inner();
+            inner.signed_out = if said.up && !said.signed_in { inner.signed_out.or_else(|| Some(Instant::now())) } else { None };
+            inner.signed_out
+        };
+        let sure = said.signed_in || since.is_some_and(|since| since.elapsed() > Duration::from_secs(5));
+        if sure && said.signed_in != self.signed_in() {
+            self.inner().signed_in = said.signed_in;
+            // Known from the start the next time, so that their own lists come first.
+            let note = self.folder.join(SIGNED_IN);
+            let _ = if said.signed_in { std::fs::write(note, "") } else { std::fs::remove_file(note) };
+            self.kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
+            self.signed.store(true, Ordering::SeqCst);
+            (self.log)(&format!("YouTube Music: signed in: {}", said.signed_in));
+            if said.signed_in {
+                self.inner().news.push("Fetching your music...".into());
+            }
+        }
+        for ask in crate::engine::take_asks() {
+            use crate::engine::Ask;
+            (self.log)(&format!("PhoneRadio: a phone asks: {ask:?}"));
+            match ask {
+                Ask::Next => self.skip(true),
+                Ask::Previous => self.skip(false),
+                Ask::Toggle => _ = self.toggle_pause(),
+                Ask::Play { song, list } => {
+                    let list = (!list.is_empty()).then(|| if list.starts_with("MPRE") { format!("yt:album:{list}") } else { format!("yt:playlist:VL{}", list.trim_start_matches("VL")) });
+                    match (song.is_empty(), &list) {
+                        (true, Some(list)) => self.play(list, None, "", Vec::new(), None),
+                        // A list the service puts together for one song is no list to look into.
+                        (false, Some(of)) if !of.contains(":VLRD") => self.play(&format!("yt:track:{song}"), Some(of), "", Vec::new(), None),
+                        (false, _) => self.play(&format!("yt:track:{song}"), None, "", Vec::new(), None),
+                        (true, None) => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// Looks after the browser until `stop`: starts it for a song, tells it what to play, goes on at a
+    /// song's end, and closes it when nobody listens. On a thread of its own.
+    pub fn run(self: &Arc<Tube>, stop: &AtomicBool) {
+        // The player comes up with the game: the first song then begins at once.
+        if let Err(error) = crate::engine::start(&self.folder) {
+            (self.log)(&format!("PhoneRadio: its player did not start: {error}"));
+        }
+        let mut heeded = Instant::now();
+        let mut idle_since: Option<Instant> = None;
+        let mut looked_at = Instant::now();
+        let mut hushed = true;
+        let mut refused_until: Option<Instant> = None;
+        let mut slim_at: Option<Instant> = None;
+        // What the page was last told: to play or to stand. And since when nobody listens.
+        let mut plays = true;
+        let mut left_at: Option<Instant> = None;
+        let (mut mute_since, mut mended_at): (Option<Instant>, Option<Instant>) = (None, None);
+        let (mut lost_since, mut lost, mut nudged_at): (Option<Instant>, u32, Option<Instant>) = (None, 0, None);
+        let (mut meter, mut metered_at) = (crate::limit::Meter::default(), Instant::now());
+        while !stop.load(Ordering::SeqCst) {
+            std::thread::sleep(if self.side.calm() { CALM_TICK } else { TICK });
+            if heeded.elapsed() >= Duration::from_millis(700) {
+                heeded = Instant::now();
+                if let Ok(said) = crate::engine::look(None) {
+                    self.heed(&said);
+                }
+            }
+            let runs = self.page().is_some();
+            RUNS.store(self.page().as_ref().map_or(0, |page| page.pid), Ordering::SeqCst);
+            let (load, song) = {
+                let inner = self.inner();
+                (inner.load, inner.playing.clone())
+            };
+            if metered_at.elapsed() >= METER_EVERY && crate::limit::watched() {
+                metered_at = Instant::now();
+                match self.page().as_ref().map(|page| page.pid) {
+                    Some(pid) => meter.read(&ytmusic::tree(pid, &crate::desktop::processes())),
+                    None => meter.over(),
+                }
+            }
+            let listened = self.side.hearing().0;
+            if !runs {
+                // Back on the station after the browser was closed: it goes on where it was.
+                if load.is_none() && song.is_some() && listened && !self.inner().paused {
+                    let mut inner = self.inner();
+                    (inner.load, inner.waiting) = (Some(inner.seconds), true);
+                    continue;
+                }
+                let due = load.is_some() && listened;
+                if !due || refused_until.is_some_and(|until| Instant::now() < until) {
+                    continue;
+                }
+                match Page::start(&self.folder, stop) {
+                    Ok(page) => {
+                        (self.log)(&format!("YouTube Music: PhoneRadio's player is there (its browser is process {})", page.pid));
+                        RUNS.store(page.pid, Ordering::SeqCst);
+                        self.side.stir();
+                        *self.page() = Some(page);
+                        (hushed, idle_since) = (true, None);
+                    }
+                    Err(error) => {
+                        (self.log)(&format!("YouTube Music: its player did not start: {error}"));
+                        self.inner().news.push("The player did not start: try again".into());
+                        refused_until = Some(Instant::now() + Duration::from_secs(10));
+                    }
+                }
+                continue;
+            }
+            if let (Some(from), Some(song)) = (load, &song) {
+                let mut id = song.uri.rsplit(':').next().unwrap_or_default().to_string();
+                {
+                    let known = self.inner().instead.as_ref().filter(|(uri, _)| *uri == song.uri).map(|(_, id)| id.clone());
+                    id = known.unwrap_or_else(|| self.song_version(song).unwrap_or(id));
+                    self.inner().instead = Some((song.uri.clone(), id.clone()));
+                }
+                self.side.stir();
+                let told = self.page().as_mut().map(|page| page.load(&id, from, if hushed { HUSHED } else { 100 }));
+                match told {
+                    Some(Ok(())) => {
+                        let mut inner = self.inner();
+                        // Another pick may have come meanwhile.
+                        if inner.playing.as_ref().is_some_and(|now| now.uri == song.uri) {
+                            inner.load = None;
+                        }
+                        looked_at = Instant::now();
+                        slim_at = Some(Instant::now() + SLIM_AFTER);
+                        plays = true;
+                        drop(inner);
+                        continue;
+                    }
+                    Some(Err(error)) => {
+                        (self.log)(&format!("YouTube Music: its player did not take the song: {error}"));
+                        self.close();
+                        refused_until = Some(Instant::now() + Duration::from_secs(3));
+                        continue;
+                    }
+                    None => continue,
+                }
+            }
+            // Its sound goes to the radio by now: from here on at its full level.
+            if hushed && self.side.holding() {
+                hushed = self.page().as_mut().is_none_or(|page| page.volume(100).is_err());
+            }
+            if slim_at.is_some_and(|at| Instant::now() >= at) && !self.inner().waiting {
+                // A page of our own is steered without a link, so this costs it nothing: again and again.
+                slim_at = Some(Instant::now() + crate::limit::level().trim);
+                // Never while a song plays: what is taken has to be read back, and that was heard as holes in the song.
+                let paused = self.inner().paused;
+                if let Some(page) = self.page().as_mut() {
+                    if paused { page.slim() } else { page.lift() }
+                }
+            }
+            left_at = if listened { None } else { left_at.or_else(|| Some(Instant::now())) };
+            let seek = self.inner().seek.take();
+            if let (Some(to), Some(page)) = (seek, self.page().as_mut()) {
+                page.seek(to);
+            }
+            // It plays while somebody listens and its sound is the radio's, and never on the speakers.
+            let wanted = !self.inner().paused && if plays { left_at.is_none_or(|at| at.elapsed() < LEFT_AFTER) } else { listened && self.side.holding() };
+            if song.is_some() && wanted != plays {
+                plays = wanted;
+                self.side.stir();
+                if let Some(page) = self.page().as_mut() {
+                    page.play(plays);
+                }
+                let mut inner = self.inner();
+                (inner.seconds, inner.moving) = (inner.place(), None);
+                looked_at = Instant::now();
+            }
+            let near_the_end = { let inner = self.inner(); inner.length > 1.0 && inner.length - inner.place() < 3.0 };
+            if looked_at.elapsed() >= if near_the_end || hushed { LOOK_EVERY / 4 } else { LOOK_EVERY } {
+                looked_at = Instant::now();
+                let stands = self.page().as_mut().map(Page::stands);
+                match stands {
+                    Some(Ok(stands)) => {
+                        self.follow(&stands, song.as_ref());
+                        // YouTube's player stops by itself now and then ("Are you still there?"): on it goes.
+                        if plays && stands.state == 2 && !stands.advert && !self.inner().paused && nudged_at.is_none_or(|at| at.elapsed() >= NUDGE_EVERY) {
+                            nudged_at = Some(Instant::now());
+                            (self.log)(&format!("YouTube Music: its player stood still by itself at {:.0} s: told to go on", stands.seconds));
+                            if let Some(page) = self.page().as_mut() {
+                                page.play(true);
+                            }
+                        }
+                    }
+                    Some(Err(error)) => {
+                        (self.log)(&format!("YouTube Music: its player went: {error}"));
+                        self.close();
+                        continue;
+                    }
+                    None => continue,
+                }
+            }
+            // It plays, somebody listens, and nothing but silence comes: the page's player hangs.
+            let (asks, sounds) = self.side.hearing();
+            if sounds {
+                lost = 0;
+            }
+            lost_since = if asks && !sounds && plays && song.is_some() && !self.inner().paused { lost_since.or_else(|| Some(Instant::now())) } else { None };
+            if lost_since.is_some_and(|since| since.elapsed() >= LOST_AFTER) {
+                lost_since = None;
+                let pid = self.page().as_ref().map_or(0, |page| page.pid);
+                let (silent, told) = self.side.told_sound(pid);
+                if silent {
+                    lost += 1;
+                    (self.log)(&format!("YouTube Music: nothing was heard for {} s (advert: {}, starting: {}): its player is started anew: {told}", LOST_AFTER.as_secs(), self.inner().advert, self.inner().waiting));
+                    if lost > 1 {
+                        lost = 0;
+                        self.step(true, false);
+                    }
+                    self.close();
+                    continue;
+                }
+            }
+            let mute = asks && !sounds && plays && {
+                let inner = self.inner();
+                inner.moving.is_some() && inner.load.is_none() && !inner.waiting && !inner.advert && !inner.paused && inner.place() > 3.0 && inner.length - inner.place() > 12.0
+            };
+            mute_since = if mute { mute_since.or_else(|| Some(Instant::now())) } else { None };
+            if mute_since.is_some_and(|since| since.elapsed() >= MUTE_AFTER) && mended_at.is_none_or(|at| Instant::now() >= at + MUTE_AGAIN) {
+                (mute_since, mended_at) = (None, Some(Instant::now()));
+                let pid = self.page().as_ref().map_or(0, |page| page.pid);
+                let (silent, told) = self.side.told_sound(pid);
+                (self.log)(&format!("YouTube Music: nothing is heard: {told}"));
+                if !silent {
+                    // The game is muted in Windows, most likely: said once in a long while, and the song is left alone.
+                    mended_at = Some(Instant::now() + 9 * MUTE_AGAIN);
+                    continue;
+                }
+                let mut inner = self.inner();
+                (self.log)(&format!("YouTube Music: it plays and nothing is heard: started again at {:.0} s", inner.place()));
+                (inner.load, inner.waiting) = (Some(inner.place()), true);
+                continue;
+            }
+            let idle = !listened || self.now().paused;
+            idle_since = if idle { idle_since.or_else(|| Some(Instant::now())) } else { None };
+            if idle_since.is_some_and(|since| since.elapsed() >= crate::limit::level().close) {
+                (self.log)("YouTube Music: nobody listens: its player is closed, and its memory given back");
+                self.close();
+                idle_since = None;
+            }
+        }
+        self.close();
+    }
+
+    fn close(&self) {
+        self.page().take();
+        RUNS.store(0, Ordering::SeqCst);
+        let mut inner = self.inner();
+        (inner.seconds, inner.moving, inner.waiting, inner.advert) = (inner.place(), None, false, false);
+    }
+
+    /// The service's own song version of a music video: the same music, without a picture that costs half the
+    /// browser's memory and work. None when there is no certain one.
+    fn song_version(&self, song: &Entry) -> Option<String> {
+        let answer = self.ask("search", json!({ "query": format!("{} {}", song.title, song.by), "params": SONGS })).ok()?;
+        let found = only(cards(&answer), ":track:");
+        if found.iter().any(|other| other.uri == song.uri) {
+            return None;
+        }
+        let same = found.into_iter().find(|other| same_song(song, other))?;
+        (self.log)(&format!("YouTube Music: the song version of {} is played", song.title));
+        same.uri.rsplit(':').next().map(str::to_string)
+    }
+
+    /// Takes in how the page stands, and goes on when the song is over.
+    fn follow(&self, stands: &Stands, song: Option<&Entry>) {
+        let instead = self.inner().instead.clone().filter(|(uri, _)| song.is_some_and(|song| song.uri == *uri)).map(|(_, id)| id);
+        let id = instead.as_deref().or_else(|| song.and_then(|song| song.uri.rsplit(':').next())).unwrap_or_default();
+        self.inner().advert = stands.advert;
+        if stands.advert {
+            return;
+        }
+        let ended = {
+            let mut inner = self.inner();
+            if inner.load.is_some() || song.is_none() || inner.playing.as_ref().map(|now| &now.uri) != song.map(|song| &song.uri) {
+                return;
+            }
+            let same = stands.id == id;
+            if same && stands.seconds > 0.0 {
+                (inner.seconds, inner.length) = (stands.seconds, stands.length);
+                inner.moving = (stands.state == 1 && !inner.paused).then(Instant::now);
+                inner.waiting = false;
+            }
+            // The page's own list must not go on by itself, so ours does a moment before it would.
+            let over = same && (stands.state == 0 || stands.length > 1.0 && stands.length - stands.seconds < 0.5);
+            let went_on = !same && !stands.id.is_empty() && !inner.waiting;
+            if stands.refused && inner.waiting {
+                (self.log)(&format!("YouTube Music: {} cannot be played here", song.map(|song| song.title.as_str()).unwrap_or_default()));
+            }
+            (over || went_on || stands.refused && inner.waiting) && !inner.paused
+        };
+        if ended {
+            self.step(true, true);
+        }
+    }
+}
+
+/// How the page stands.
+#[derive(Debug, Default)]
+pub struct Stands {
+    pub id: String,
+    pub state: i64,
+    pub seconds: f64,
+    pub length: f64,
+    pub advert: bool,
+    pub refused: bool,
+}
+
+/// The link to PhoneRadio's player. Dropping it silences the player; the program stays for the next song.
+pub struct Page {
+    pub pid: u32,
+    /// Since when it plays its song.
+    began: Instant,
+    gain: f32,
+}
+
+impl Page {
+    pub fn start(folder: &Path, stop: &AtomicBool) -> Result<Page, String> {
+        let pid = crate::engine::ready(folder, stop)?;
+        Ok(Page { pid, began: Instant::now(), gain: 0.0 })
+    }
+
+    /// Plays the song `id` from second `from` on.
+    pub fn load(&mut self, id: &str, from: f64, volume: u32) -> Result<(), String> {
+        if !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte)) {
+            return Err("that is no song".into());
+        }
+        self.volume(volume)?;
+        crate::engine::load(id, from)?;
+        self.began = Instant::now();
+        Ok(())
+    }
+
+    fn seek(&mut self, to: f64) {
+        let _ = crate::engine::tell(&format!("seek{to:.1}"));
+    }
+
+    fn play(&mut self, plays: bool) {
+        let _ = crate::engine::tell(if plays { "play" } else { "pause" });
+    }
+
+    pub fn volume(&mut self, volume: u32) -> Result<(), String> {
+        self.gain = volume.min(100) as f32 / 100.0;
+        crate::engine::look(Some(self.gain)).map(drop)
+    }
+
+    /// Its processes come before what merely works in the background: they take little, but the sound must be on time.
+    fn lift(&mut self) {
+        for pid in ytmusic::tree(self.pid, &crate::desktop::processes()) {
+            unsafe {
+                if let Ok(process) = OpenProcess(PROCESS_SET_INFORMATION, false, pid) {
+                    let _ = SetPriorityClass(process, ABOVE_NORMAL_PRIORITY_CLASS);
+                    let _ = CloseHandle(process);
+                }
+            }
+        }
+    }
+
+    /// Lets go of the memory its processes do not touch.
+    fn slim(&mut self) {
+        for pid in ytmusic::tree(self.pid, &crate::desktop::processes()) {
+            unsafe {
+                if let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, false, pid) {
+                    let _ = K32EmptyWorkingSet(process);
+                    let _ = CloseHandle(process);
+                }
+            }
+        }
+    }
+
+    pub fn stands(&mut self) -> Result<Stands, String> {
+        let said = crate::engine::look(Some(self.gain))?;
+        if crate::engine::browser() != self.pid {
+            return Err("it was started anew".into());
+        }
+        let state = if said.over { 0 } else if said.plays { 1 } else if self.began.elapsed() < ADVERT_AFTER { -1 } else { 2 };
+        Ok(Stands { id: said.id, state, seconds: said.seconds, length: said.length, advert: said.advert, refused: false })
+    }
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        RUNS.store(0, Ordering::SeqCst);
+        let _ = crate::engine::tell("pause");
+        let _ = crate::engine::look(Some(0.0));
+    }
+}
+
+// ---- Reading what the service answers.
+
+/// What plays goes to the front of its list, the rest behind it in no order.
+fn shuffle(inner: &mut Inner) {
+    if inner.list.is_empty() {
+        return;
+    }
+    let at = inner.at.min(inner.list.len() - 1);
+    inner.list.swap(0, at);
+    inner.at = 0;
+    for last in (2..inner.list.len()).rev() {
+        let to = 1 + random(last);
+        inner.list.swap(last, to);
+    }
+}
+
+fn random(below: usize) -> usize {
+    let mut bytes = [0u8; 4];
+    let _ = getrandom::fill(&mut bytes);
+    u32::from_le_bytes(bytes) as usize % below.max(1)
+}
+
+/// The same recording under two entries: one title but for a guest named in it, one artist, about one length. A
+/// remix, a live version or an edition says so in its title, and is another.
+fn same_song(one: &Entry, other: &Entry) -> bool {
+    let title = |entry: &Entry| {
+        let low = entry.title.to_lowercase();
+        let end = ["(feat.", "(ft.", "[feat.", "(with ", "(official"].iter().filter_map(|mark| low.find(mark)).min().unwrap_or(low.len());
+        low[..end].chars().filter(|letter| letter.is_alphanumeric()).collect::<String>()
+    };
+    let artist = |entry: &Entry| entry.by.to_lowercase().split([',', '&', '\u{2022}']).next().unwrap_or_default().trim().to_string();
+    let length = one.seconds <= 0.0 || other.seconds <= 0.0 || (one.seconds - other.seconds).abs() <= 15.0;
+    !title(one).is_empty() && title(one) == title(other) && !artist(one).is_empty() && artist(one) == artist(other) && length
+}
+
+fn only(entries: Vec<Entry>, kind: &str) -> Vec<Entry> {
+    entries.into_iter().filter(|entry| entry.uri.contains(kind)).collect()
+}
+
+/// The first thing named `name`, however deep.
+fn first<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
+    match value {
+        Value::Object(fields) => fields.get(name).or_else(|| fields.values().find_map(|value| first(value, name))),
+        Value::Array(items) => items.iter().find_map(|value| first(value, name)),
+        _ => None,
+    }
+}
+
+/// Where the rest of a long list is.
+fn more_of(value: &Value) -> Option<String> {
+    first(first(value, "continuationItemRenderer")?, "token")?.as_str().map(str::to_string)
+}
+
+fn words(text: &Value) -> String {
+    text["runs"].as_array().map(|runs| runs.iter().filter_map(|run| run["text"].as_str()).collect()).unwrap_or_default()
+}
+
+/// A picture some 300 pixels a side, and a small one: the address says the size.
+fn pictures(value: &Value) -> (String, String) {
+    let Some(all) = first(value, "thumbnails").and_then(Value::as_array) else {
+        return Default::default();
+    };
+    let Some(url) = all.last().and_then(|one| one["url"].as_str()) else {
+        return Default::default();
+    };
+    match url.rsplit_once("=w").or_else(|| url.rsplit_once("=s").filter(|(_, side)| side.bytes().all(|byte| byte.is_ascii_digit()))) {
+        Some((stem, _)) => (format!("{stem}=w300-h300-l90-rj"), format!("{stem}=w96-h96-l90-rj")),
+        None => (url.to_string(), all.first().and_then(|one| one["url"].as_str()).unwrap_or(url).to_string()),
+    }
+}
+
+/// "3:42", "1:02:07" in seconds; 0 for anything else.
+fn seconds(text: &str) -> f64 {
+    let parts: Option<Vec<u32>> = text.trim().split(':').map(|part| part.parse().ok()).collect();
+    parts.filter(|parts| (2..=3).contains(&parts.len())).map_or(0.0, |parts| f64::from(parts.iter().fold(0, |sum, part| sum * 60 + part)))
+}
+
+fn uri_of(id: &str) -> Option<String> {
+    let kind = if id.starts_with("VL") {
+        "playlist"
+    } else if id.starts_with("MPRE") {
+        "album"
+    } else if id.starts_with("MPSP") {
+        "show"
+    } else if id.starts_with("UC") {
+        "artist"
+    } else {
+        return None;
+    };
+    Some(format!("yt:{kind}:{id}"))
+}
+
+/// The rows of covers on the service's first page, each with its title.
+fn rows_of(value: &Value) -> Vec<(String, Vec<Entry>)> {
+    fn look(value: &Value, found: &mut Vec<(String, Vec<Entry>)>) {
+        match value {
+            Value::Array(items) => items.iter().for_each(|item| look(item, found)),
+            Value::Object(fields) => {
+                for (name, value) in fields {
+                    if name != "musicCarouselShelfRenderer" {
+                        look(value, found);
+                        continue;
+                    }
+                    let title = words(&value["header"]["musicCarouselShelfBasicHeaderRenderer"]["title"]);
+                    let cards: Vec<Entry> = cards(&value["contents"]).into_iter().filter(|card| !card.uri.contains(":show:") && card.uri != "yt:playlist:VLLM").take(10).collect();
+                    if !title.is_empty() && cards.len() >= 3 {
+                        found.push((title, cards));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    look(value, &mut found);
+    found
+}
+
+/// Whether `uri` is an artist's page.
+pub fn is_artist(uri: &str) -> bool {
+    uri.starts_with("yt:artist:")
+}
+
+/// Every playlist, album, show, song, episode and artist in an answer, in its order.
+pub fn cards(value: &Value) -> Vec<Entry> {
+    let mut found = Vec::new();
+    walk(value, &mut found);
+    found
+}
+
+fn walk(value: &Value, found: &mut Vec<Entry>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|item| walk(item, found)),
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                let read = match name.as_str() {
+                    "musicTwoRowItemRenderer" => two_rows(value),
+                    "musicResponsiveListItemRenderer" => row(value),
+                    "musicMultiRowListItemRenderer" => episode(value),
+                    "playlistPanelVideoRenderer" => next_up(value),
+                    _ => {
+                        walk(value, found);
+                        continue;
+                    }
+                };
+                found.extend(read.filter(|entry| !entry.title.is_empty()));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What the service calls a thing before it says who it is by, in the two languages it is asked in.
+const KIND_WORDS: [&str; 18] = ["Album", "Single", "EP", "Playlist", "Podcast", "Song", "Video", "Episode", "Mix", "อัลบั้ม", "ซิงเกิล", "อีพี", "เพลย์ลิสต์", "พอดแคสต์", "เพลง", "วิดีโอ", "ตอน", "มิกซ์"];
+
+/// "Album • Someone • 2026" without its first word, which the page already says.
+fn who(text: &str) -> String {
+    let parts: Vec<&str> = text.split(" \u{2022} ").map(str::trim).filter(|part| !KIND_WORDS.contains(part)).collect();
+    parts.first().map(|part| (*part).to_string()).unwrap_or_default()
+}
+
+fn two_rows(item: &Value) -> Option<Entry> {
+    let end = &item["navigationEndpoint"];
+    let uri = end["browseEndpoint"]["browseId"].as_str().and_then(uri_of).or_else(|| end["watchEndpoint"]["videoId"].as_str().map(|id| format!("yt:track:{id}")))?;
+    let (image, thumb) = pictures(&item["thumbnailRenderer"]);
+    let title = words(&item["title"]);
+    Some(Entry { title: if uri == "yt:playlist:VLLM" { LIKED.into() } else { title }, by: who(&words(&item["subtitle"])), uri, image, thumb, ..Entry::default() })
+}
+
+fn row(item: &Value) -> Option<Entry> {
+    let column = |at: usize| words(&item["flexColumns"][at]["musicResponsiveListItemFlexColumnRenderer"]["text"]);
+    let video = item["playlistItemData"]["videoId"].as_str().or_else(|| first(&item["overlay"], "watchEndpoint").and_then(|end| end["videoId"].as_str()));
+    let uri = item["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str().and_then(uri_of).or_else(|| video.map(|id| format!("yt:track:{id}")))?;
+    let (image, thumb) = pictures(&item["thumbnail"]);
+    let second = column(1);
+    let length = words(&item["fixedColumns"][0]["musicResponsiveListItemFixedColumnRenderer"]["text"]);
+    let length = second.split(" \u{2022} ").map(seconds).fold(seconds(&length), f64::max);
+    Some(Entry { title: column(0), by: who(&second), uri, image, thumb, seconds: length, ..Entry::default() })
+}
+
+fn episode(item: &Value) -> Option<Entry> {
+    let id = first(&item["onTap"], "videoId").or_else(|| first(&item["overlay"], "videoId"))?.as_str()?;
+    let (image, thumb) = pictures(&item["thumbnail"]);
+    Some(Entry { title: words(&item["title"]), by: words(&item["subtitle"]), uri: format!("yt:track:{id}"), image, thumb, ..Entry::default() })
+}
+
+fn next_up(item: &Value) -> Option<Entry> {
+    let (image, thumb) = pictures(&item["thumbnail"]);
+    Some(Entry { title: words(&item["title"]), by: who(&words(&item["longBylineText"])), uri: format!("yt:track:{}", item["videoId"].as_str()?), image, thumb, seconds: seconds(&words(&item["lengthText"])), ..Entry::default() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tube() -> Tube {
+        let folder = std::env::temp_dir().join(format!("tube-{}", std::process::id()));
+        Tube::new(folder.clone(), Arc::new(Desktop::new(folder.join(ytmusic::NOTE), 100, |_| {})), |_| {})
+    }
+
+    fn song(number: usize) -> Entry {
+        Entry { title: format!("Song {number}"), uri: format!("yt:track:{number}"), ..Entry::default() }
+    }
+
+    fn playing(tube: &Tube) -> String {
+        tube.inner().playing.as_ref().map(|song| song.title.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_list_is_played_through_with_what_was_queued_first_and_the_modes_kept() {
+        let tube = tube();
+        tube.take_list(0, (0..3).map(song).collect(), 1, true);
+        assert_eq!(playing(&tube), "Song 1");
+        assert_eq!(tube.view().queue.len(), 1);
+        assert!(tube.add(&song(9)).contains("Song 9"));
+        tube.step(true, true);
+        assert_eq!(playing(&tube), "Song 9");
+        tube.step(true, true);
+        assert_eq!(playing(&tube), "Song 2");
+        // The end of the list: it stands there, unless it is to go round.
+        tube.step(true, true);
+        assert_eq!((playing(&tube).as_str(), tube.inner().paused), ("Song 2", true));
+        tube.inner().repeat = Repeat::All;
+        tube.step(true, true);
+        assert_eq!(playing(&tube), "Song 0");
+        tube.inner().repeat = Repeat::One;
+        tube.step(true, true);
+        assert_eq!(playing(&tube), "Song 0");
+        tube.step(true, false);
+        assert_eq!(playing(&tube), "Song 1");
+    }
+
+    #[test]
+    fn back_is_to_the_songs_start_and_back_again_at_once_is_the_song_before() {
+        let tube = tube();
+        tube.take_list(0, (0..9).map(song).collect(), 5, true);
+        tube.inner().waiting = false;
+        tube.inner().seconds = 30.0;
+        tube.skip(false);
+        assert_eq!((playing(&tube).as_str(), tube.inner().load), ("Song 5", Some(0.0)));
+        // The page has not begun it anew yet and says the old place.
+        tube.inner().seconds = 30.0;
+        tube.skip(false);
+        assert_eq!(playing(&tube), "Song 4");
+    }
+
+    #[test]
+    fn shuffled_every_song_is_still_there_once_and_the_order_comes_back() {
+        let tube = tube();
+        tube.take_list(0, (0..30).map(song).collect(), 4, true);
+        tube.flip_shuffle();
+        let mut uris: Vec<String> = tube.inner().list.iter().map(|song| song.uri.clone()).collect();
+        assert_eq!((uris[0].as_str(), playing(&tube).as_str()), ("yt:track:4", "Song 4"));
+        uris.sort_unstable();
+        uris.dedup();
+        assert_eq!(uris.len(), 30);
+        tube.flip_shuffle();
+        let inner = tube.inner();
+        assert_eq!((inner.at, inner.list[5].title.as_str()), (4, "Song 5"));
+    }
+
+    #[test]
+    fn the_song_that_was_picked_plays_and_its_list_follows_whichever_service_it_is_from() {
+        for service in ["yt", "spotify"] {
+            let tube = Arc::new(tube());
+            let list: Vec<Entry> = (0..20).map(|number| Entry { uri: format!("{service}:track:{number}"), ..song(number) }).collect();
+            for (number, shuffled) in [(7, false), (12, true)] {
+                if shuffled {
+                    tube.flip_shuffle();
+                }
+                tube.play(&format!("{service}:track:{number}"), Some(&format!("{service}:playlist:1")), "", list.clone(), None);
+                let there = || playing(&tube) == format!("Song {number}") && tube.inner().list.len() == 20;
+                let began = Instant::now();
+                while !there() && began.elapsed().as_secs() < 5 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert!(there(), "{service}, shuffle {shuffled}: {} plays", playing(&tube));
+                let inner = tube.inner();
+                assert_eq!(inner.list[inner.at].title, format!("Song {number}"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_pick_made_later_wins_over_one_still_being_fetched() {
+        let tube = tube();
+        tube.inner().pick = 2;
+        tube.take_list(1, vec![song(1)], 0, true);
+        assert_eq!(playing(&tube), "");
+        tube.take_list(2, vec![song(2)], 0, true);
+        assert_eq!(playing(&tube), "Song 2");
+    }
+
+    #[test]
+    fn a_song_version_is_taken_only_when_it_is_the_same_recording() {
+        let entry = |title: &str, by: &str, seconds: f64| Entry { title: title.into(), by: by.into(), seconds, ..Entry::default() };
+        let video = entry("Gangsta's Paradise (feat. L.V.)", "Coolio", 257.0);
+        assert!(same_song(&video, &entry("Gangsta\u{2019}s Paradise", "Coolio & L.V.", 242.0)));
+        assert!(!same_song(&video, &entry("Gangsta's Paradise", "The Soul Jazz Era", 250.0)));
+        assert!(!same_song(&video, &entry("Gangsta's Paradise (Live)", "Coolio", 257.0)));
+        assert!(!same_song(&video, &entry("Gangsta's Paradise", "Coolio", 324.0)));
+    }
+
+    #[test]
+    fn the_answers_are_read_as_what_they_are() {
+        let text = |text: &str| json!({ "runs": [{ "text": text }] });
+        let picture = json!({ "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://x/abc=w60-h60-l90-rj" }] } } });
+        let got = json!({ "contents": [
+            { "musicTwoRowItemRenderer": { "title": text("Currents"), "subtitle": text("Album \u{2022} Tame Impala"), "thumbnailRenderer": picture, "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_1" } } } },
+            { "musicResponsiveListItemRenderer": { "playlistItemData": { "videoId": "v1" }, "thumbnail": picture, "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": { "text": text("Let It Happen") } }, { "musicResponsiveListItemFlexColumnRenderer": { "text": text("Tame Impala \u{2022} Currents \u{2022} 7:48") } }] } },
+            { "musicTwoRowItemRenderer": { "title": text("An artist"), "navigationEndpoint": { "browseEndpoint": { "browseId": "UC1" } } } },
+        ] });
+        let cards = cards(&got);
+        assert_eq!(cards.len(), 3);
+        assert!(is_artist(&cards[2].uri) && cards[2].title == "An artist");
+        assert_eq!((cards[0].uri.as_str(), cards[0].by.as_str(), cards[0].image.as_str()), ("yt:album:MPREb_1", "Tame Impala", "https://x/abc=w300-h300-l90-rj"));
+        assert_eq!((cards[1].uri.as_str(), cards[1].by.as_str(), cards[1].seconds), ("yt:track:v1", "Tame Impala", 468.0));
+        assert_eq!((seconds("1:02:07"), seconds("205M"), seconds("7")), (3727.0, 0.0, 0.0));
+    }
+}

@@ -1,0 +1,123 @@
+[package]
+name = "spotify_radio"
+version = "0.10.5"
+edition = "2024"
+license = "AGPL-3.0-only"
+authors = ["mat.nikola", "the authors of ViceRadio"]
+publish = false
+description = "Spotify on GTA VI's car radio, with your library under the radio menu. Game layer forked from ViceRadio."
+
+[lib]
+name = "spotify_radio"
+crate-type = ["cdylib", "rlib"]
+
+
+[[bin]]
+name = "deskcheck"
+path = "src/bin/deskcheck.rs"
+
+[[bin]]
+name = "ytmcheck"
+path = "src/bin/ytmcheck.rs"
+
+[[bin]]
+name = "solcheck"
+path = "src/bin/solcheck.rs"
+
+[[bin]]
+name = "spauth"
+path = "src/bin/spauth.rs"
+
+[[bin]]
+name = "lyrcheck"
+path = "src/bin/lyrcheck.rs"
+
+[[bin]]
+name = "uishot"
+path = "src/bin/uishot.rs"
+
+[[bin]]
+name = "phoneshot"
+path = "src/bin/phoneshot.rs"
+
+[[bin]]
+name = "songcheck"
+path = "src/bin/songcheck.rs"
+
+[[bin]]
+name = "findcheck"
+path = "src/bin/findcheck.rs"
+
+[[bin]]
+name = "playcheck"
+path = "src/bin/playcheck.rs"
+
+[[bin]]
+name = "appshot"
+path = "src/bin/appshot.rs"
+
+[[bin]]
+name = "memcheck"
+path = "src/bin/memcheck.rs"
+
+[features]
+robot = []
+
+[dependencies]
+# The listener's own music files.
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "wav", "pcm", "ogg", "vorbis", "aac", "isomp4"] }
+rubato = "0.16"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+flate2 = "1"
+serde_json = "1"
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+sha2 = "0.10"
+getrandom = "0.3"
+fontdue = "0.9"
+# The reader fontdue itself reads fonts with: asked which shape a letter has, to read a font in part.
+ttf-parser = "0.25"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+wasapi = "0.28"
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Control",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_GdiPlus",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_Threading", "Win32_System_ProcessStatus",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+panic = "abort"
+
+[[bin]]
+name = "newshot"
+path = "src/bin/newshot.rs"
+
+[[bin]]
+name = "updatecheck"
+path = "src/bin/updatecheck.rs"
+
+[[bin]]
+name = "tubecheck"
+path = "src/bin/tubecheck.rs"
+
+[[bin]]
+name = "sonycheck"
+path = "src/bin/sonycheck.rs"
+
+[[bin]]
+name = "panelwindow"
+path = "src/bin/panelwindow.rs"

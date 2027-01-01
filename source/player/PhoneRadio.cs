@@ -21,6 +21,8 @@ static class Program {
     // Inside the game's plugins folder this is a mod: the game starts it, nothing is shown, and what it keeps
     // (the YouTube login, settings) goes to the user's own folder, never into the mod.
     public static readonly bool IsMod = Here.IndexOf("\\plugins\\", StringComparison.OrdinalIgnoreCase) >= 0;
+    // The panel drawn inside the game (phone_radio.asi) is there: it picks the songs and the game's radio gives the sound. This is the player then, and nothing else.
+    public static readonly bool Engine = Environment.GetEnvironmentVariable("PHONERADIO_ENGINE") == "1" || IsMod && File.Exists(Path.Combine(Here, "..", "phone_radio.asi"));
     public static readonly string Dir = Directory.Exists(Path.Combine(Here, "youtube-profile")) ? Here : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PhoneRadio");
     public static string Text(string name) { using (var s = typeof(Program).Assembly.GetManifestResourceStream(name)) using (var r = new StreamReader(s, Encoding.UTF8)) return r.ReadToEnd(); }
     // For trying a build beside a running one.
@@ -41,7 +43,7 @@ static class Program {
         if (a.Length > 0 && a[0] == "--check") return Check(a.Length > 1 ? a[1] : null);
         if (a.Length > 0 && a[0] == "--test") return Test();
         // --game: one icon for everything. Opens the game as its launcher's Play button does, and the music with it.
-        bool auto = a.Length > 0 && a[0] == "--game"; if (auto) Game_.Launch(); auto |= IsMod;
+        bool auto = a.Length > 0 && a[0] == "--game"; if (auto) Game_.Launch(); auto |= IsMod || Engine;
         if (a.Length > 1 && a[0] == "--where") { File.WriteAllText(a[1], "open " + Game_.Open + " log " + Game_.Log); return 0; }
         if (a.Length > 2 && (a[0] == "--install" || a[0] == "--remove")) { File.WriteAllText(a[2], Game_.Install(a[1], a[0] == "--install")); return 0; }
         bool first; using (var m = new Mutex(true, "PhoneRadioSingle" + (Trial ? "Trial" : ""), out first)) {
@@ -127,7 +129,7 @@ class Main_ : Form {
     readonly bool auto; bool gameSeen; int gameGone;
     public Main_(bool withGame) {
         auto = withGame; if (auto) { WindowState = FormWindowState.Minimized; ShowInTaskbar = false; }
-        if (auto) { var tray = new NotifyIcon { Icon = SystemIcons.Application, Text = Set.L("วิทยุ GTA", "GTA Radio"), Visible = true }; tray.Click += delegate { Show(); ShowInTaskbar = true; WindowState = FormWindowState.Normal; Activate(); }; FormClosed += delegate { tray.Dispose(); }; }
+        if (auto && !Program.Engine) { var tray = new NotifyIcon { Icon = SystemIcons.Application, Text = Set.L("วิทยุ GTA", "GTA Radio"), Visible = true }; tray.Click += delegate { Show(); ShowInTaskbar = true; WindowState = FormWindowState.Normal; Activate(); }; FormClosed += delegate { tray.Dispose(); }; }
         Text = Set.L("เพลงจากมือถือ", "Music from phone"); ClientSize = new Size(350, 330); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
         Font = new Font("Segoe UI", 9f);
         Controls.AddRange(new Control[] { box, find, go, volText, vol, state, sub, addr, phoneOk, put, take }.Where(c => !Program.IsMod || (c != put && c != take)).ToArray());
@@ -144,6 +146,7 @@ class Main_ : Form {
     // The keys are read inside the game by phone_radio.luau; Windows hotkeys do not get past the game.
     bool muted;
     void Pressed(int id) {
+        if (Program.Engine) return;
         if (id == 4) { vol.Value = Math.Min(100, vol.Value + 5); return; }
         if (id == 5) { vol.Value = Math.Max(0, vol.Value - 5); return; }
         if (id == 6) { if (yt != null && srv != null) panel.Toggle("http://127.0.0.1:" + RemoteServer.Port + "/" + srv.Key); return; }
@@ -207,6 +210,7 @@ class Main_ : Form {
     }
     volatile int volNow = 70;
     void OwnStep(int lv, float want) {
+        if (Program.Engine) { if (phoneNow != Set.Get("phone")) Listen(); yt.Volume(srv == null ? 0f : srv.Gain); return; }
         volNow = vol.Value; int now = Environment.TickCount; var s0 = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Dictionary<string, object>>(yt.State); object o0; if (phoneNow != Set.Get("phone")) Listen();
         Func<string, string> last = k => s0.TryGetValue(k, out o0) && o0 != null ? o0.ToString() : ""; if (onNow == 1 && yt.Playing && now - savedAt > 10000 && last("v") != "") { savedAt = now; try { File.WriteAllText(LastFile, last("v") + "," + last("l") + "," + last("p")); } catch { } }
         bool wait = game.GameOpen && Switching(Mood(lv > 0 ? game.Channel : 0, now), k => s0.TryGetValue(k, out o0) && o0 != null ? o0.ToString() : "", now); float to = game.GameOpen && game.Talk && lv > 0 ? Set.Int("duck") / 100f : 1f; duck += (to - duck) * 0.12f; yt.Volume(wait ? 0f : (float)Math.Round(want * duck, 3)); string fx = game.GameOpen && Set.Get("side") == "1" && lv > 0 && lv < 100 ? (game.Way * 0.008f).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + ",1" : "0,0"; if (fx != fxNow) { fxNow = fx; yt.Fx(fx); }
@@ -251,7 +255,7 @@ class Main_ : Form {
     }
     void Close_() { if (conn != null || Sessions.App != null) try { Sessions.SetPhone(1f); } catch { } Sessions.App = null; Remote.App = null; muted = false; if (conn != null) { try { conn.Dispose(); } catch { } conn = null; } go.Text = Set.L("เริ่ม", "Start"); }
     void Step() {
-        if (auto) { if (game.GameOpen) { gameSeen = true; gameGone = 0; } else if (gameSeen && Game_.Pid != 0 || ++gameGone > (gameSeen ? 20 : 6000)) { Close(); return; } }   // the game is closed: so is the music
+        if (auto) { if (game.GameOpen) { gameSeen = true; gameGone = 0; } else if (Program.Engine && !gameSeen && srv != null && Environment.TickCount - srv.Heard < 15000) gameGone = 0; else if (gameSeen && Game_.Pid != 0 || ++gameGone > (gameSeen ? 20 : 6000)) { Close(); return; } }   // the game is closed: so is the music
         int lv = game.Level(); if (auto && !game.GameOpen) lv = 0; if (lv == 100 || !game.GameOpen) foreach (var k in game.Keys) Pressed(k); game.Keys.Clear(); if (Sessions.App != null) PcStep(lv); float want = muted ? 0f : vol.Value / 100f * lv / 100f;
         level = Math.Abs(want - level) < 0.02f ? want : level + (want - level) * 0.22f;   // short fade
         if (yt != null) OwnStep(lv, level);
