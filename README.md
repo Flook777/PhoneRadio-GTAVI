@@ -4,6 +4,8 @@
 
 Plays YouTube Music through the car radio in GTA VI on PC. Version 0.6 beta. The mod itself is in English and Thai.
 
+> **Credit:** inspired by [AuxVI](https://github.com/MenfaMAN/auxvi) by [MenfaMAN](https://github.com/MenfaMAN), the mod that puts Spotify in GTA VI's radio. Thank you!
+
 ## What it does
 
 - Adds one new station at the end of the radio wheel. All of the game's own stations stay.
@@ -74,6 +76,8 @@ To remove it, use **REMOVE** in the launcher and delete `plugins\PhoneRadio`. Yo
 
 ## Credits and notice
 
-Knowledge of the game's radio list comes from the published source of AuxVI (MenfaMAN) and the VISE documentation (letilav0). Written with help from Claude. WebView2 is by Microsoft, see [`THIRD-PARTY.txt`](THIRD-PARTY.txt).
+**[AuxVI](https://github.com/MenfaMAN/auxvi) by [MenfaMAN](https://github.com/MenfaMAN)** gave this mod its idea, and its published source (AGPL-3.0) is where the knowledge of the game's radio list comes from. PhoneRadio is a separate project and is not made or endorsed by AuxVI.
+
+Thanks also to the VISE documentation (letilav0). Written with help from Claude. WebView2 is by Microsoft, see [`THIRD-PARTY.txt`](THIRD-PARTY.txt).
 
 Not affiliated with Rockstar Games, Google or YouTube. It may break those services' terms. Use at your own risk.

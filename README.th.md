@@ -4,6 +4,8 @@
 
 ฟัง YouTube Music ผ่านวิทยุในรถ GTA VI บน PC เวอร์ชัน 0.6 beta ตัวม็อดมีทั้งภาษาไทยและอังกฤษ
 
+> **เครดิต:** ได้แรงบันดาลใจจาก [AuxVI](https://github.com/MenfaMAN/auxvi) ของ [MenfaMAN](https://github.com/MenfaMAN) ม็อดที่เอา Spotify มาใส่วิทยุ GTA VI ขอบคุณมาก
+
 ## ทำอะไรได้
 
 - เพิ่มช่องวิทยุใหม่ 1 ช่องท้ายวงล้อ ช่องเดิมของเกมอยู่ครบ
@@ -70,6 +72,8 @@
 
 ## เครดิตและข้อควรรู้
 
-ความรู้เรื่องรายการวิทยุในเกมมาจากซอร์สที่เปิดเผยของ AuxVI (MenfaMAN) และเอกสารของ VISE (letilav0) เขียนโดยมี Claude ช่วย ส่วน WebView2 เป็นของ Microsoft ดู [`THIRD-PARTY.txt`](THIRD-PARTY.txt)
+**[AuxVI](https://github.com/MenfaMAN/auxvi) ของ [MenfaMAN](https://github.com/MenfaMAN)** เป็นต้นไอเดียของม็อดนี้ และความรู้เรื่องรายการวิทยุในเกมมาจากซอร์สที่เขาเปิดไว้ (AGPL-3.0) PhoneRadio เป็นคนละโปรเจกต์ AuxVI ไม่ได้ทำหรือรับรอง
+
+ขอบคุณเอกสารของ VISE (letilav0) ด้วย เขียนโดยมี Claude ช่วย ส่วน WebView2 เป็นของ Microsoft ดู [`THIRD-PARTY.txt`](THIRD-PARTY.txt)
 
 ไม่เกี่ยวข้องกับ Rockstar Games, Google หรือ YouTube อาจผิดเงื่อนไขของบริการ ใช้โดยรับความเสี่ยงเอง
