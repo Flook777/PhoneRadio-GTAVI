@@ -11,12 +11,13 @@ static class Set {
     static readonly string F = Path.Combine(Program.Dir, "settings.txt"); static readonly object one = new object();
     // key -> allowed values, the first is the default; keys k* hold a Windows key code
     static readonly Dictionary<string, string[]> all = new Dictionary<string, string[]> {
-        { "lang", new[] { "th", "en" } }, { "duck", new[] { "30", "15", "50", "100" } }, { "phone", new[] { "0", "1" } }, { "side", new[] { "1", "0" } }, { "lyrics", new[] { "1", "0" } }, { "lsize", new[] { "100", "80", "130" } },
+        { "lang", new[] { "en", "th" } }, { "duck", new[] { "30", "15", "50", "100" } }, { "phone", new[] { "0", "1" } }, { "side", new[] { "1", "0" } }, { "lyrics", new[] { "1", "0" } }, { "lsize", new[] { "100", "80", "130" } },
         { "card", new[] { "map", "lt", "rt", "rb", "off" } }, { "csize", new[] { "100", "80", "125" } }, { "color", new[] { "ec4899", "7c3aed", "0ea5e9", "22c55e", "f59e0b", "ef4444" } },
         { "knext", null }, { "kprev", null }, { "kpause", null }, { "kup", null }, { "kdown", null }, { "kpanel", null } };
     static readonly int[] keys = { 0x22, 0x21, 0xDC, 0xBB, 0xBD, 0x2E, 0xDB, 0xDD, 0xBA, 0xDE, 0xBF, 0x23, 0x24, 0x13 };
     static readonly string[] act = { "knext", "kprev", "kpause", "kup", "kdown", "kpanel" }; static readonly Dictionary<string, string> now = new Dictionary<string, string>();
-    static Set() { foreach (var p in all) now[p.Key] = p.Value != null ? p.Value[0] : keys[Array.IndexOf(act, p.Key)].ToString(); if (!File.Exists(F) && System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName != "th") now["lang"] = "en"; try { foreach (var l in File.ReadAllLines(F)) { int i = l.IndexOf('='); if (i > 0) Try(l.Substring(0, i), l.Substring(i + 1)); } } catch { } }
+    static Set() { foreach (var p in all) now[p.Key] = p.Value != null ? p.Value[0] : keys[Array.IndexOf(act, p.Key)].ToString(); if (File.Exists(F)) now["lang"] = "th";   // versions before 0.6 had Thai only; new users start in English
+        try { foreach (var l in File.ReadAllLines(F)) { int i = l.IndexOf('='); if (i > 0) Try(l.Substring(0, i), l.Substring(i + 1)); } } catch { } }
     static bool Try(string k, string v) { string[] ok; int n; if (!all.TryGetValue(k, out ok)) return false; if (ok != null ? Array.IndexOf(ok, v) < 0 : !int.TryParse(v, out n) || Array.IndexOf(keys, n) < 0) return false;
         if (ok == null) foreach (var a in act) if (a != k && now[a] == v) now[a] = now[k];   // two actions never share a key
         now[k] = v; return true; }

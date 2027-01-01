@@ -2,7 +2,7 @@
 
 [English](README.md) | **ภาษาไทย**
 
-ฟัง YouTube Music ผ่านวิทยุในรถ GTA VI บน PC เวอร์ชัน 0.6 beta ตัวม็อดมีทั้งภาษาไทยและอังกฤษ
+ฟัง YouTube Music ผ่านวิทยุในรถ GTA VI บน PC เวอร์ชัน 0.6.1 beta ตัวม็อดเริ่มเป็นภาษาอังกฤษ เปลี่ยนเป็นไทยได้
 
 > **เครดิต:** ได้แรงบันดาลใจจาก [AuxVI](https://github.com/MenfaMAN/auxvi) ของ [MenfaMAN](https://github.com/MenfaMAN) ม็อดที่เอา Spotify มาใส่วิทยุ GTA VI ขอบคุณมาก
 
@@ -21,13 +21,13 @@
 - ตัวรันเกมที่เปิด VISE ไว้
 - Windows 11
 
-เวอร์ชันก่อนๆ เล่นจริงบน Tequila 1.1.0 โหมด Native กับ VISE 1.2.0 แล้ว **ส่วน 0.6 ตอนนี้ลองแค่นอกเกม** โหมด Classic กับตัวรันอื่นยังไม่ได้ลอง
+เวอร์ชัน 0.6 เล่นจริงบน Tequila 1.1.0 โหมด Native กับ VISE 1.2.0 แล้ว ส่วน 0.6.1 เปลี่ยนแค่ภาษาเริ่มต้น โหมด Classic กับตัวรันอื่นยังไม่ได้ลอง
 
 ## ติดตั้ง
 
 ปิดเกมและสำรองเซฟก่อน
 
-1. โหลด [`PhoneRadio-GTAVI-v0.6-beta.zip`](download/PhoneRadio-GTAVI-v0.6-beta.zip) แล้วแตกไฟล์
+1. โหลด [`PhoneRadio-GTAVI-v0.6.1-beta.zip`](download/PhoneRadio-GTAVI-v0.6.1-beta.zip) แล้วแตกไฟล์
 2. ใน launcher กด **MODS > INSTALL MOD** เลือก `1-INSTALL-MOD.zip` ต้องขึ้นว่า **Enabled** แล้วปิด launcher
 3. ก๊อปโฟลเดอร์ `PhoneRadio` จาก `2-COPY-THIS-FOLDER` ไปวางในโฟลเดอร์ `plugins` ของโหมดที่ใช้
    - Native: `tequila-win64\native\plugins`
@@ -48,7 +48,7 @@
 | \ | หยุดหรือเล่นต่อ |
 | = / - | ดังขึ้น / เบาลง |
 
-เปลี่ยนปุ่มและภาษาได้ในแผง ที่ **ตั้งค่า** (`ภาษา / Language`)
+เปลี่ยนเป็นภาษาไทย: กด Delete > **Settings** > `ภาษา / Language` > ไทย ปุ่มต่างๆ ก็เปลี่ยนได้ที่หน้านี้
 
 ใช้มือถือคุม: **ตั้งค่า > ให้มือถือคุมได้ > เปิด** แล้วเปิดที่อยู่ที่ขึ้นมาในมือถือที่ต่อ Wi-Fi เดียวกัน ใครมีที่อยู่นี้คุมเพลงคุณได้ อย่าแชร์
 
@@ -66,7 +66,7 @@
 - ไฟล์ไม่มีลายเซ็นดิจิทัล Windows อาจเตือน โค้ดอยู่ใน [`source`](source)
 - ติดต่อแค่ YouTube/Google กับ lrclib.net (ส่งชื่อเพลงกับศิลปินเพื่อหาเนื้อเพลง)
 - แก้รายการช่องวิทยุในหน่วยความจำของเกมเท่านั้น ไม่แก้ไฟล์เกม
-- ค่า SHA-256 อยู่ใน [`SHA256.txt`](SHA256.txt) เช็กด้วย `Get-FileHash .\PhoneRadio-GTAVI-v0.6-beta.zip`
+- ค่า SHA-256 อยู่ใน [`SHA256.txt`](SHA256.txt) เช็กด้วย `Get-FileHash .\PhoneRadio-GTAVI-v0.6.1-beta.zip`
 
 วิธี build อยู่ใน [README ภาษาอังกฤษ](README.md#build)
 

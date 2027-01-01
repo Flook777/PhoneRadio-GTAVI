@@ -2,7 +2,7 @@
 
 **English** | [ภาษาไทย](README.th.md)
 
-Plays YouTube Music through the car radio in GTA VI on PC. Version 0.6 beta. The mod itself is in English and Thai.
+Plays YouTube Music through the car radio in GTA VI on PC. Version 0.6.1 beta. The mod starts in English and can be switched to Thai.
 
 > **Credit:** inspired by [AuxVI](https://github.com/MenfaMAN/auxvi) by [MenfaMAN](https://github.com/MenfaMAN), the mod that puts Spotify in GTA VI's radio. Thank you!
 
@@ -21,13 +21,13 @@ Plays YouTube Music through the car radio in GTA VI on PC. Version 0.6 beta. The
 - A game runner with VISE turned on
 - Windows 11
 
-Earlier versions were played on Tequila 1.1.0 (Native mode) with VISE 1.2.0. **Version 0.6 has only been tested outside the game so far.** Classic mode and other runners are untested.
+Version 0.6 was played on Tequila 1.1.0 (Native mode) with VISE 1.2.0; 0.6.1 only changes the starting language. Classic mode and other runners are untested.
 
 ## Install
 
 Close the game and back up your saves first.
 
-1. Download [`PhoneRadio-GTAVI-v0.6-beta.zip`](download/PhoneRadio-GTAVI-v0.6-beta.zip) and extract it.
+1. Download [`PhoneRadio-GTAVI-v0.6.1-beta.zip`](download/PhoneRadio-GTAVI-v0.6.1-beta.zip) and extract it.
 2. In the launcher: **MODS > INSTALL MOD**, choose `1-INSTALL-MOD.zip`. It must say **Enabled**. Close the launcher.
 3. Copy the `PhoneRadio` folder from `2-COPY-THIS-FOLDER` into the `plugins` folder of the mode you use:
    - Native: `tequila-win64\native\plugins`
@@ -66,7 +66,7 @@ To remove it, use **REMOVE** in the launcher and delete `plugins\PhoneRadio`. Yo
 - The files are not digitally signed, so Windows may warn you. The source is in [`source`](source).
 - It contacts only YouTube/Google and lrclib.net (song title and artist, to find lyrics).
 - It changes the station list in the game's memory only, not the game's files.
-- Checksums are in [`SHA256.txt`](SHA256.txt). Check with `Get-FileHash .\PhoneRadio-GTAVI-v0.6-beta.zip`.
+- Checksums are in [`SHA256.txt`](SHA256.txt). Check with `Get-FileHash .\PhoneRadio-GTAVI-v0.6.1-beta.zip`.
 
 ## Build
 
