@@ -19,27 +19,17 @@ YouTube Music on the car radio of GTA VI, picked and played inside the game. Ver
 
 ## What it looks like
 
-**The card over the map while driving, in the game**
+**The panel**
 
-![The card over the map while driving, in the game](docs/images/driving.webp)
+![The panel](docs/images/panel.jpg)
 
-**Home**
+**The radio menu: this song, the one before and the next**
 
-![Home](docs/images/home.png)
+![The radio menu: this song, the one before and the next](docs/images/radio-menu.jpg)
 
-**A playlist**
+**The card over the map, and the words of the song**
 
-![A playlist](docs/images/playlist.png)
-
-**Search, here in Thai**
-
-![Search, here in Thai](docs/images/search.png)
-
-**The radio menu: this song, the one before and the next (drawn with example songs, so without covers)**
-
-![The radio menu: this song, the one before and the next (drawn with example songs, so without covers)](docs/images/radio-menu.png)
-
-The panel pictures are from its test window, in Thai.
+![The card over the map, and the words of the song](docs/images/driving.jpg)
 
 ## What you need
 
