@@ -1,0 +1,6 @@
+*.dll
+*.exe
+*-profile/
+remote-key.txt
+settings.txt
+*.log
