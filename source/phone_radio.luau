@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
 -- phone_radio.luau: loads the logo of the station phone_station.asi puts on the wheel for PhoneRadio.exe and tells it (through vise.log)
 -- which station the car plays and how loud it should be. Changes nothing else in the game.
 -- at=<station code>,<loudness>,<direction -100 left .. 100 right>; 100 in the car, then fading with the distance after getting out.

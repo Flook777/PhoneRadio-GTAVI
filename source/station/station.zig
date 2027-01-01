@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // phone_station: puts one station of the game's own that has no music and is never shown
 // onto the radio wheel, with PhoneRadio's logo. For GTA VI Xbox Series build 1.0.2.1 only.
 // It calls and hooks nothing in the game. It checks every value it relies on first and leaves the

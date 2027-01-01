@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // Finds the running game whatever program runs it, opens it, and puts the mod's files in or takes them out.
 using System;
 using System.Collections.Generic;

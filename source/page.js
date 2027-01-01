@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // Runs inside our own YouTube Music window. Answers the program: search, library, play, skip, volume.
 // Uses only music.youtube.com itself, with the login made in that window.
 (() => {

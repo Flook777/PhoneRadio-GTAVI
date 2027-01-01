@@ -77,3 +77,7 @@
 ขอบคุณเอกสารของ VISE (letilav0) ด้วย เขียนโดยมี Claude ช่วย ส่วน WebView2 เป็นของ Microsoft ดู [`THIRD-PARTY.txt`](THIRD-PARTY.txt)
 
 ไม่เกี่ยวข้องกับ Rockstar Games, Google หรือ YouTube อาจผิดเงื่อนไขของบริการ ใช้โดยรับความเสี่ยงเอง
+
+## License
+
+Copyright (C) 2027 Flook777 PhoneRadio เป็นซอฟต์แวร์เสรี ใช้ [GNU Affero General Public License v3.0](LICENSE) เอาไปใช้ แก้ และแจกต่อได้ แต่ถ้าแจกตัวที่แก้แล้ว ต้องเปิดโค้ดและใช้ license เดียวกัน ไม่มีการรับประกัน ส่วนไฟล์ WebView2 ใช้ license ของ Microsoft

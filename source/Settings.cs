@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // Everything that can be changed from the phone or the panel; kept in settings.txt as key=value.
 using System;
 using System.Collections.Generic;

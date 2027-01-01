@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // Next / previous / pause and the song's name on an iPhone, over Bluetooth LE, with Apple's published
 // Apple Media Service. Talks only to a phone that carries the chosen name; nothing goes on the internet.
 using System;

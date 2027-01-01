@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // PhoneRadio: plays a paired phone's Bluetooth music on this PC and makes it audible only while
 // the game's radio is on the "phone" station. Talks only to YouTube/Google and lrclib.net (lyrics). No admin rights.
 // It reads lines the phone_radio.luau script writes to the game's vise.log.

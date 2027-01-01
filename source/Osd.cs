@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // What shows over the game: the music panel (the same page as on the phone), the song's name and its lyrics.
 // Ordinary Windows windows on top of the game; nothing is put inside the game.
 using System;

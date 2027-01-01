@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // Our own YouTube Music window, and a small web page for the phone on the same home network.
 using System;
 using System.Collections.Generic;

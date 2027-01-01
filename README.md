@@ -81,3 +81,7 @@ To remove it, use **REMOVE** in the launcher and delete `plugins\PhoneRadio`. Yo
 Thanks also to the VISE documentation (letilav0). Written with help from Claude. WebView2 is by Microsoft, see [`THIRD-PARTY.txt`](THIRD-PARTY.txt).
 
 Not affiliated with Rockstar Games, Google or YouTube. It may break those services' terms. Use at your own risk.
+
+## License
+
+Copyright (C) 2027 Flook777. PhoneRadio is free software under the [GNU Affero General Public License v3.0](LICENSE). You may use, change and share it, but if you share a changed version you must share its source under the same license. It comes with no warranty. The WebView2 files keep Microsoft's own license.
